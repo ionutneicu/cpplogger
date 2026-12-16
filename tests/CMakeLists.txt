@@ -1,0 +1,21 @@
+include(FetchContent)
+FetchContent_Declare(googletest
+    URL https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz
+    URL_HASH SHA256=65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c
+    DOWNLOAD_EXTRACT_TIMESTAMP ON)
+set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+# GoogleTest is built static: it is test-only and must not follow BUILD_SHARED_LIBS.
+set(_cpplog_shared ${BUILD_SHARED_LIBS})
+set(BUILD_SHARED_LIBS OFF)
+FetchContent_MakeAvailable(googletest)
+set(BUILD_SHARED_LIBS ${_cpplog_shared})
+
+# The logger has no timed waits or sleeps, so there is no sys:: clock and no
+# UNIT_TEST_BUILD variant of the library: tests link the production target.
+add_executable(cpplog_tests basic_logger_test.cpp global_logger_test.cpp)
+target_link_libraries(cpplog_tests PRIVATE cpplog::cpplog GTest::gmock_main)
+cpplog_enable_warnings(cpplog_tests)
+
+include(GoogleTest)
+gtest_discover_tests(cpplog_tests)
