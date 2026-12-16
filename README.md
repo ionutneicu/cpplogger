@@ -2,7 +2,7 @@
 A simple C++20 logging module
 
   Copyright 2024 Ionut Neicu
-  This is a simple yet usable log class written in C++20 ( for C++11, use the main branch )
+  This is a simple yet usable log class written in C++20 ( for C++11, use the cpp-11 branch )
 
   Features:
      - simple
