@@ -1,27 +1,25 @@
+#include <format>
 #include <iostream>
-#include "cpplog.h"
 
+#include "cpplog.h"
 
 int main()
 {
-   /* optional, default level is verbose */
-   logger::set_level( logger::WARN_LEVEL );
+    // Optional: the default level is verbose.
+    logger::set_level(logger::DEBUG_LEVEL);
 
-   /*optional, default is cout only*/
-   logger::set_backend( [](  const size_t level, const std::string category_label_str, const std::string file, const std::size_t line, const std::string content ) -> void 
-                        {
-                            if( level >= logger::m_current_level )
-                                std::cout << "[" << category_label_str << "][" << file << "(" << line << ")]: " << content << std::endl;
-                            else
-                                std::cerr << "*[" << category_label_str << "][" << file << "(" << line << ")]: " << content << std::endl;
-                        } );
-   
-  
-  for( int i = 0; i < 10; ++ i ) {    
-    logger::verbose() << "some i = " << i;
-    logger::debug() << "some i = " << i;
-    logger::warn() << "some i = " << i;
-    logger::error() << "some i = " << i;
-  }
+    // Optional: the default backend prints to std::cout. This one sends
+    // errors to std::cerr and everything else to std::cout.
+    logger::set_backend([](const cpplog::log_record& record) {
+        auto& out = record.severity >= cpplog::level::error ? std::cerr : std::cout;
+        out << std::format("[{}][{}({})]: {}\n", cpplog::to_string(record.severity), record.where.file_name(),
+                           record.where.line(), record.message);
+    });
 
+    for (int i = 0; i < 3; ++i) {
+        logger::verbose() << "filtered out, never formatted: i = " << i;
+        logger::debug() << "i = " << i;
+        logger::warn() << "i = " << i;
+        logger::error() << "i = " << i;
+    }
 }

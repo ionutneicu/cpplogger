@@ -1,15 +1,30 @@
-#include <iostream>
 #include "cpplog.h"
 
+#include <format>
+#include <iostream>
+#include <utility>
 
-thread_local logger::category logger::m_verbose { "VERBOSE", logger::VERBOSE_LEVEL } ;
-thread_local logger::category logger::m_debug {  "DEBUG", logger::DEBUG_LEVEL } ;
-thread_local logger::category logger::m_warn { "WARN", logger::WARN_LEVEL} ;
-thread_local logger::category logger::m_error { "ERROR", logger::ERROR_LEVEL } ;
+namespace cpplog {
 
-std::mutex logger::m_global_mutex;
-size_t     logger::m_current_level = logger::VERBOSE_LEVEL;
-logger::backend_t logger::m_backend = []( const size_t level, const std::string category_label_str, const std::string file, const std::size_t line, const std::string content ) -> void
-                    {
-                        std::cout << "[" << category_label_str << "][" << file << "(" << line << ")]: " << content << std::endl;
-                    };
+logger::global_logger& logger::instance()
+{
+    static global_logger instance{function_sink{&logger::default_backend}};
+    return instance;
+}
+
+void logger::set_backend(backend_t backend)
+{
+    if (!backend)
+        backend = &logger::default_backend;
+    instance().with_sink([&](function_sink& sink) { sink.backend = std::move(backend); });
+}
+
+void logger::default_backend(const log_record& record)
+{
+    // Flushed per line, as before, so output survives a crash right after it.
+    std::cout << std::format("[{}][{}({})]: {}\n", to_string(record.severity), record.where.file_name(),
+                             record.where.line(), record.message)
+              << std::flush;
+}
+
+} // namespace cpplog
