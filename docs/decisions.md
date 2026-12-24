@@ -1,0 +1,84 @@
+# Decisions
+
+Newest last. Each entry says what was decided, why, and what it replaced. Decisions still open are
+in the GitHub issues (the table in #1).
+
+## 2026-12-16: C++20 cleanup of the original logger
+
+**Starting point.** `main` had three files (about 170 lines) of C++11, no tests, and did not
+configure on CMake 4. Bugs found: every line reported `cpplog.h` as its location (`__FILE__` /
+`__LINE__` as default arguments), a data race on the level and on the backend, and nested logging
+on one thread mixing two lines. An older `cpp20` branch existed with one commit that switched to
+`std::source_location`.
+
+1. **Branch `cpp-20` from `main`**, small focused commits, guided by the two shared C++ skills
+   (see [cpp-skills.md](cpp-skills.md)). Ionut approved the plan, including the API breaks, before
+   the rewrite.
+2. **Core became `basic_logger<Sink>`**, constrained by a `Sink` concept, with a forwarding
+   constructor and deduction guides, so a sink passed by value is owned and an lvalue (a test Fake
+   or `StrictMock`) is bound by reference.
+3. **The global `logger::warn()` kept a type-erased `std::function` sink**, because
+   `set_backend()` chooses the sink at runtime. The composition skill says to keep runtime
+   polymorphism when the choice really is made at runtime. (Superseded by the backend-traits
+   design in #5 once implemented.)
+4. **Not applied, on purpose:** `family_of`, relational concepts and a `std::variant` factory
+   (there is one role, the sink, and no families or configs to choose between); the `sys::`
+   virtual clock and a `UNIT_TEST_BUILD` library variant (the logger had no timed waits, sleeps or
+   timeouts, so they would have been empty ceremony). Both skills say not to force a pattern where
+   it does not fit. The virtual clock becomes relevant with the consumer thread (#3).
+5. **Each statement owned its own `std::ostringstream`**, created only if the level is enabled.
+   That fixed nested logging but allocates per line; the low-latency design (#2) replaces it.
+6. **A throwing sink loses only that line**: the line's destructor catches, because a destructor
+   must not throw.
+7. **The global logger is a function-local static**, so logging from another translation unit's
+   static initializers is safe.
+8. **`BUILD_SHARED_LIBS` defaults to ON**, to keep the old shared-library default.
+9. **The `category` field was dropped from `log_record`**: it was always the level name.
+10. **GoogleTest 1.17.0 through `FetchContent`, pinned by SHA256.** There is no system GoogleTest
+    on the development machine.
+11. **API breaks accepted:** `verbose()` and friends take `std::source_location`; backends take
+    `const log_record&`; levels are `enum class cpplog::level` (the `*_LEVEL` names remain); the
+    `m_*` statics are private (use `logger::get_level()`); the example target is `cpplog_example`.
+12. **Commit identity:** repo-local `git config user.name/user.email` (Ionut's choice), every commit
+    ends with a `Co-Authored-By: Claude ...` trailer, and nothing is pushed without asking.
+
+## 2026-12-16 to 2026-12-24: branches
+
+13. **`cpp20` was merged into `cpp-20` and deleted.** The merge used the `ours` strategy: `cpp-20`
+    already did everything `cpp20` did, so the tree did not change and the old commit stays in
+    history.
+14. **The C++11 code lives on `cpp-11`** (forked from the old `main`). It is C++11, not C++17:
+    the old `CMakeLists.txt` set `CMAKE_CXX_STANDARD 11` and it compiled with `-std=c++11`.
+    Naming is `cpp-NN` for every version.
+15. **`main` was removed; `cpp-20` is the default branch.** Ionut asked whether `main` could be a
+    symlink to the C++20 branch. Git's symbolic refs exist only in a local clone and GitHub does
+    not support them, so the options were: make `cpp-20` the default and delete `main` (chosen),
+    keep `main` and delete `cpp-20`, or mirror one to the other with an Action.
+16. **Pre-C++20 toolchains are pointed at `cpp-11`**: CMake stops at configure time, and
+    `cpplog.h` includes `cpplog_requirements.h`, which `#error`s with the same message for builds
+    outside CMake. Only verified with GCC 15 (#10 covers other compilers).
+
+## 2026-12-24: low-latency direction
+
+17. **Goal (Ionut):** every `LOG` call has the lowest latency on both branches. No allocation
+    outside the stack in producer threads, `thread_local` and preallocated state, formatting and
+    writing optionally moved to one consumer thread over a multi-producer/single-consumer
+    structure, chosen at compile time, a runtime error when the consumer cannot keep up, a quick
+    API (a callback with defaults) and an advanced one, and benchmarks.
+18. **Review on GitHub before implementing.** The design was filed as issue #1, then split into
+    sub-issues because it was too large (the benchmark alone is a project). No GitHub Project
+    board. A Claude Project was requested but needs Remote Control on the session first.
+19. **Configuration comes from the backend type, not CMake options.** Ionut asked for a backend
+    struct with `async`, `batch_size` and an entry point. That became: any type satisfying a
+    `Backend` concept, options as traits with defaults, set as static members or through a
+    `backend_traits<T>` specialization (#5). It replaced the earlier `CPPLOG_MODE` /
+    `CPPLOG_FULL_POLICY` proposal.
+20. **Correction recorded:** a misspelled trait such as `batch_sise` cannot be detected in
+    C++20/23 (listing a type's members needs C++26 reflection). It silently gets the default.
+    Mitigations are in #5.
+21. **Ionut's producer/consumer model:** `log << "x = " << x` sends the static text as a pointer
+    and `x` as a decayed copy; the consumer formats into a monotonic arena, batches, and calls the
+    entry point with all formatted lines. The problems found with it (literal detection,
+    non-trivially-copyable types, record vs line size, `dlclose`, crashes) are in #2; the batch
+    entry point and arena sizing in #3; the ring buffer in #9.
+22. **Order of work:** `cpp-20` first, one PR per sub-issue, then the `cpp-11` port (#8).

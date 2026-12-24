@@ -61,3 +61,8 @@ Options: `CPPLOG_BUILD_TESTS` (fetches GoogleTest), `CPPLOG_BUILD_EXAMPLES`,
 - Backends take `const cpplog::log_record&` instead of five arguments.
 - Levels are `cpplog::level`; `logger::WARN_LEVEL` and the other names still work.
 - `logger::m_current_level` and the other `m_*` members are private; use `logger::get_level()`.
+
+## Project context
+
+Past decisions, how the shared C++ skills are used here, development setup and the current
+handover are in [docs/](docs/README.md). Planned work is tracked in GitHub issue #1.
