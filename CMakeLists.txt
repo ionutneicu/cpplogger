@@ -12,6 +12,26 @@ if(SANITIZER)
     add_link_options(-fsanitize=${SANITIZER})
 endif()
 
+# This branch needs C++20. Say so at configure time, with the way out, instead
+# of failing later on a cryptic compile error.
+set(CPPLOG_OLDER_BRANCH_HINT "For C++11/14/17 compilers use the cpp-11 branch: git checkout cpp-11")
+if(NOT "cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+    message(FATAL_ERROR "cpplogger needs a C++20 compiler; ${CMAKE_CXX_COMPILER_ID} "
+        "${CMAKE_CXX_COMPILER_VERSION} has no C++20 mode.\n${CPPLOG_OLDER_BRANCH_HINT}")
+endif()
+include(CheckCXXSourceCompiles)
+set(CMAKE_CXX_STANDARD 20)   # honored by try_compile (CMP0067); targets use cxx_std_20
+set(CMAKE_REQUIRED_QUIET ON)
+check_cxx_source_compiles("#include \"${CMAKE_CURRENT_SOURCE_DIR}/src/cpplog_requirements.h\"
+int main() { return 0; }" CPPLOG_HAVE_CXX20_LIBRARY)
+unset(CMAKE_REQUIRED_QUIET)
+unset(CMAKE_CXX_STANDARD)
+if(NOT CPPLOG_HAVE_CXX20_LIBRARY)
+    message(FATAL_ERROR "cpplogger needs a C++20 standard library with <concepts>, <source_location> "
+        "and <format> (GCC 13+, Clang 17+, MSVC 19.29+); ${CMAKE_CXX_COMPILER_ID} "
+        "${CMAKE_CXX_COMPILER_VERSION} does not provide them.\n${CPPLOG_OLDER_BRANCH_HINT}")
+endif()
+
 option(BUILD_SHARED_LIBS "Build cpplog as a shared library" ON)
 option(CPPLOG_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(CPPLOG_BUILD_EXAMPLES "Build the examples" ${PROJECT_IS_TOP_LEVEL})

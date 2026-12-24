@@ -1,5 +1,7 @@
 #pragma once
 
+#include "cpplog_requirements.h"
+
 #include <atomic>
 #include <concepts>
 #include <cstdint>
