@@ -48,17 +48,28 @@ std::size_t bytes_in_use()
 #endif
 }
 
+// Microsoft's checked iterators, on in Debug builds, allocate for every
+// std::string, even an empty one inside std::format. The code still runs then,
+// but only a Release build, which CI has too, can count.
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+constexpr bool can_count = false;
+#else
+constexpr bool can_count = true;
+#endif
+
 template <typename F>
 void expect_no_allocation(const char* what, F&& log)
 {
     SCOPED_TRACE(what);
-    const std::size_t bytes = bytes_in_use();
-    const std::size_t count = g_allocations;
+    [[maybe_unused]] const std::size_t bytes = bytes_in_use();
+    [[maybe_unused]] const std::size_t count = g_allocations;
     log();
-    const std::size_t count_after = g_allocations;
-    const std::size_t bytes_after = bytes_in_use();
-    EXPECT_EQ(count_after - count, 0u);
-    EXPECT_EQ(bytes_after, bytes);
+    [[maybe_unused]] const std::size_t count_after = g_allocations;
+    [[maybe_unused]] const std::size_t bytes_after = bytes_in_use();
+    if constexpr (can_count) {
+        EXPECT_EQ(count_after - count, 0u);
+        EXPECT_EQ(bytes_after, bytes);
+    }
 }
 
 struct streamable {
@@ -80,14 +91,6 @@ void expect_no_line_allocates(Logger& log)
     expect_no_allocation("<< other types", [&] { LOG_WARN(log) << 2.5 << ' ' << streamable{} << long_text; });
 #endif
 }
-
-// Microsoft's checked iterators, on in Debug builds, allocate for every
-// std::string, even an empty one inside std::format. CI runs Release as well.
-#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
-#define SKIP_WITH_CHECKED_ITERATORS() GTEST_SKIP() << "checked iterators allocate inside std::format"
-#else
-#define SKIP_WITH_CHECKED_ITERATORS() static_cast<void>(0)
-#endif
 
 struct line_counter {
     std::size_t bytes = 0;
@@ -118,7 +121,6 @@ TYPED_TEST_SUITE(BackendAllocationTest, Backends);
 // The very first line included, which also writes the configuration.
 TYPED_TEST(BackendAllocationTest, NothingFromTheFirstLineOn)
 {
-    SKIP_WITH_CHECKED_ITERATORS();
     TypeParam backend;
     cpplog::logger log{backend};
 
@@ -128,7 +130,6 @@ TYPED_TEST(BackendAllocationTest, NothingFromTheFirstLineOn)
 
 TEST(AllocationTest, NothingOnANewThread)
 {
-    SKIP_WITH_CHECKED_ITERATORS();
     line_counter backend;
     cpplog::logger log{backend};
 
