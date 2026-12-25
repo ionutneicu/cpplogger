@@ -19,6 +19,7 @@ struct recorded_line {
 
 // Stateful Fake: a sink is storage, so tests inspect what it holds afterwards.
 struct FakeSink {
+    static constexpr bool log_config = false;
     std::vector<recorded_line> lines;
 
     void write(const log_record& record)
@@ -30,6 +31,7 @@ struct FakeSink {
 // For interaction-only checks: a line must never reach the sink, or lines
 // must arrive in a given order.
 struct MockSink {
+    static constexpr bool log_config = false;
     MOCK_METHOD(void, write, (const log_record& record));
 };
 

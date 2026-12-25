@@ -82,3 +82,31 @@ on one thread mixing two lines. An older `cpp20` branch existed with one commit 
     non-trivially-copyable types, record vs line size, `dlclose`, crashes) are in #2; the batch
     entry point and arena sizing in #3; the ring buffer in #9.
 22. **Order of work:** `cpp-20` first, one PR per sub-issue, then the `cpp-11` port (#8).
+
+## 2026-12-25: answers to the "Decisions needed" table in #1
+
+Ionut accepted all of these.
+
+23. **#2:** `LOG_WARN(log, "x = {}", x)` is the fast path and `<<` stays. User types are trivially
+    copyable or have a `codec<T>`. Every line has a timestamp.
+24. **#9:** one ring per producer thread, variable-length records written in place, 16 rings of
+    64 KiB. `queue_capacity` is therefore in bytes, not slots.
+25. **#3:** backends take a batch of lines, or one line for convenience. `max_line_length` is 1024.
+26. **#4:** `drop` by default; `block` and level-aware shedding are options. An exhausted ring pool
+    drops and reports.
+27. **#5:** `LOG_*` macros, with `logger::warn()` kept; the global logger is header-only.
+28. **#14** after the low-latency design lands; **#11** is fixed by the port, not separately; **#13**
+    moves the headers to `include/cpplog/`.
+
+## 2026-12-25: implementing #5
+
+29. **`basic_logger<Sink>` became `cpplog::logger<Backend>`.** That name was taken by the static
+    facade, which moved to `::logger` so that `logger::warn()` keeps compiling.
+30. **`async = true` is a compile error until #3**, so nobody gets a synchronous logger by surprise.
+    The quick callback backend stays synchronous until then too.
+31. **A `backend_traits` specialization may set only some options.** The logger reads
+    `effective_traits`: specialization, then the type's own members, then the defaults.
+32. **The first line reports the options in effect**, as #5 proposed against misspelled options. It
+    can be turned off (`log_config = false`), and the quick callback backend never writes it because
+    its options cannot be changed.
+33. **`CPPLOG_*` macros next to `LOG_*`**: `<syslog.h>` defines `LOG_DEBUG`.

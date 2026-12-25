@@ -32,7 +32,6 @@ if(NOT CPPLOG_HAVE_CXX20_LIBRARY)
         "${CMAKE_CXX_COMPILER_VERSION} does not provide them.\n${CPPLOG_OLDER_BRANCH_HINT}")
 endif()
 
-option(BUILD_SHARED_LIBS "Build cpplog as a shared library" ON)
 option(CPPLOG_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(CPPLOG_BUILD_EXAMPLES "Build the examples" ${PROJECT_IS_TOP_LEVEL})
 
@@ -45,12 +44,12 @@ function(cpplog_enable_warnings target)
     endif()
 endfunction()
 
-add_library(cpplog src/cpplog.cpp)
+# Header-only: the global logger's backend type is chosen by the program that
+# includes the headers, so it cannot be compiled in advance.
+add_library(cpplog INTERFACE)
 add_library(cpplog::cpplog ALIAS cpplog)
-target_include_directories(cpplog PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
-target_compile_features(cpplog PUBLIC cxx_std_20)
-set_target_properties(cpplog PROPERTIES CXX_EXTENSIONS OFF)
-cpplog_enable_warnings(cpplog)
+target_include_directories(cpplog INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
+target_compile_features(cpplog INTERFACE cxx_std_20)
 
 if(CPPLOG_BUILD_EXAMPLES)
     add_executable(cpplog_example examples/example_main.cpp)
