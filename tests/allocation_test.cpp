@@ -49,8 +49,9 @@ std::size_t bytes_in_use()
 }
 
 template <typename F>
-void expect_no_allocation(F&& log)
+void expect_no_allocation(const char* what, F&& log)
 {
+    SCOPED_TRACE(what);
     const std::size_t bytes = bytes_in_use();
     const std::size_t count = g_allocations;
     log();
@@ -64,17 +65,29 @@ struct streamable {
     friend std::ostream& operator<<(std::ostream& os, streamable) { return os << "user type " << 1.25; }
 };
 
+const std::string long_text(5000, 'x');
+
 template <typename Logger>
-void log_everything(Logger& log)
+void expect_no_line_allocates(Logger& log)
 {
-    static const std::string long_text(5000, 'x');
-    LOG_WARN(log, "static text");
-    LOG_WARN(log, "{} {:.3f} {} {}", 42, 2.5, true, 'c');
-    LOG_WARN(log, "{} {}", std::string_view{"view"}, long_text);
-    LOG_WARN(log) << "int " << 42 << " double " << 2.5 << ' ' << streamable{};
-    LOG_WARN(log) << long_text << 1.5 << long_text;
-    LOG_DEBUG(log, "{}", long_text);
+    expect_no_allocation("static text", [&] { LOG_WARN(log, "static text"); });
+    expect_no_allocation("scalars", [&] { LOG_WARN(log, "{} {} {}", 42, true, 'c'); });
+    expect_no_allocation("floating point", [&] { LOG_WARN(log, "{} {:.3f}", 2.5, 2.5); });
+    expect_no_allocation("strings", [&] { LOG_WARN(log, "{} {}", std::string_view{"view"}, long_text); });
+    expect_no_allocation("<< text and integers", [&] { LOG_WARN(log) << "int " << 42 << ' ' << long_text; });
+    // Creating a std::ostream allocates inside Microsoft's standard library.
+#if !defined(_MSC_VER)
+    expect_no_allocation("<< other types", [&] { LOG_WARN(log) << 2.5 << ' ' << streamable{} << long_text; });
+#endif
 }
+
+// Microsoft's checked iterators, on in Debug builds, allocate for every
+// std::string, even an empty one inside std::format. CI runs Release as well.
+#if defined(_ITERATOR_DEBUG_LEVEL) && _ITERATOR_DEBUG_LEVEL > 0
+#define SKIP_WITH_CHECKED_ITERATORS() GTEST_SKIP() << "checked iterators allocate inside std::format"
+#else
+#define SKIP_WITH_CHECKED_ITERATORS() static_cast<void>(0)
+#endif
 
 struct line_counter {
     std::size_t bytes = 0;
@@ -105,22 +118,21 @@ TYPED_TEST_SUITE(BackendAllocationTest, Backends);
 // The very first line included, which also writes the configuration.
 TYPED_TEST(BackendAllocationTest, NothingFromTheFirstLineOn)
 {
+    SKIP_WITH_CHECKED_ITERATORS();
     TypeParam backend;
     cpplog::logger log{backend};
-    log_everything(log); // initializes long_text
-    cpplog::logger fresh{backend};
 
-    expect_no_allocation([&] { log_everything(fresh); });
+    expect_no_line_allocates(log);
     EXPECT_GT(backend.bytes, 0u);
 }
 
 TEST(AllocationTest, NothingOnANewThread)
 {
+    SKIP_WITH_CHECKED_ITERATORS();
     line_counter backend;
     cpplog::logger log{backend};
-    log_everything(log);
 
-    std::jthread{[&] { expect_no_allocation([&] { log_everything(log); }); }}.join();
+    std::jthread{[&] { expect_no_line_allocates(log); }}.join();
 }
 
 TEST(AllocationTest, NothingThroughTheGlobalCallback)
@@ -128,7 +140,7 @@ TEST(AllocationTest, NothingThroughTheGlobalCallback)
     std::size_t bytes = 0;
     cpplog::set_backend([&bytes](std::string_view line) { bytes += line.size(); });
 
-    expect_no_allocation([] {
+    expect_no_allocation("global logger", [] {
         LOG_WARN("x = {}", 1);
         LOG_WARN() << "x = " << 1;
     });

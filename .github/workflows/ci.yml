@@ -51,6 +51,9 @@ jobs:
       - run: cmake --preset dev
       - run: cmake --build --preset dev --config Debug
       - run: ctest --preset dev -C Debug
+      # Without checked iterators, which allocate: runs the allocation tests.
+      - run: cmake --build --preset dev --config Release
+      - run: ctest --preset dev -C Release
 
   too-old-toolchain:
     name: ${{ matrix.name }} is sent to cpp-11

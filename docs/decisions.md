@@ -127,3 +127,7 @@ Ionut accepted all of these.
     a `time_point`, and local time needs the time zone database.
 38. **A formatter that throws does not lose the line**: it becomes `[cpplog: formatting failed]` and
     the format string. A LOG call with a format string never throws.
+39. **With Microsoft's standard library `<<` may allocate**: its `std::ostream` allocates a locale, so
+    only strings, characters and integers, which bypass the stream, are free of it. Format strings
+    are the allocation-free path on every platform. In MSVC Debug builds every `std::string`
+    allocates for checked iterators, so CI runs the allocation tests there in Release.
