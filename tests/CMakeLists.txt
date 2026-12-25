@@ -13,7 +13,8 @@ set(BUILD_SHARED_LIBS ${_cpplog_shared})
 
 # The logger has no timed waits or sleeps, so there is no sys:: clock and no
 # UNIT_TEST_BUILD variant of the library: tests link the production target.
-add_executable(cpplog_tests backend_test.cpp logger_test.cpp global_logger_test.cpp macro_test.cpp)
+add_executable(cpplog_tests backend_test.cpp logger_test.cpp global_logger_test.cpp macro_test.cpp
+    record_test.cpp)
 target_link_libraries(cpplog_tests PRIVATE cpplog::cpplog GTest::gmock_main)
 cpplog_enable_warnings(cpplog_tests)
 
@@ -29,3 +30,12 @@ cpplog_enable_warnings(cpplog_custom_global_tests)
 include(GoogleTest)
 gtest_discover_tests(cpplog_tests)
 gtest_discover_tests(cpplog_custom_global_tests)
+
+# Replaces the global operator new to count allocations, so it is a separate
+# executable and left out of sanitizer builds, whose runtimes replace it too.
+if(NOT SANITIZER)
+    add_executable(cpplog_allocation_tests allocation_test.cpp)
+    target_link_libraries(cpplog_allocation_tests PRIVATE cpplog::cpplog GTest::gmock_main)
+    cpplog_enable_warnings(cpplog_allocation_tests)
+    gtest_discover_tests(cpplog_allocation_tests)
+endif()

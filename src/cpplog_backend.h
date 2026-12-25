@@ -48,6 +48,7 @@ struct log_record {
     level severity;
     std::source_location where;
     std::string_view message;
+    std::chrono::system_clock::time_point time{}; // when the LOG call was made
 };
 
 // The three shapes of write(). Formatted lines end in '\n' and, like records,
@@ -154,7 +155,7 @@ struct backend_traits {
     // With async: bytes in each producer thread's queue, and number of queues.
     static constexpr std::size_t queue_capacity = detail::queue_capacity_option::get<B>();
     static constexpr std::size_t max_producers = detail::max_producers_option::get<B>();
-    // Bytes the caller may use for one record.
+    // With async: bytes for one record. Longer strings in it are cut.
     static constexpr std::size_t record_size = detail::record_size_option::get<B>();
     // Longest formatted line, newline included. Longer ones end in "...".
     static constexpr std::size_t max_line_length = detail::max_line_length_option::get<B>();
