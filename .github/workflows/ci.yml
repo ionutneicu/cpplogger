@@ -48,8 +48,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      # Static: the library exports no symbols, so a DLL build cannot link yet.
-      - run: cmake --preset dev -DBUILD_SHARED_LIBS=OFF
+      - run: cmake --preset dev
       - run: cmake --build --preset dev --config Debug
       - run: ctest --preset dev -C Debug
 

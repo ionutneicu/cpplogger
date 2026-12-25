@@ -1,4 +1,4 @@
-// Unit tests: basic_logger with its sink replaced by a Fake or a StrictMock.
+// Unit tests: logger with its backend replaced by a Fake or a StrictMock.
 #include <source_location>
 #include <stdexcept>
 #include <type_traits>
@@ -17,16 +17,16 @@ using ::testing::Field;
 using ::testing::InSequence;
 using ::testing::StrictMock;
 
-static_assert(Sink<FakeSink>);
-static_assert(Sink<StrictMock<MockSink>>);
-static_assert(!Sink<int>);
+static_assert(Backend<FakeSink>);
+static_assert(Backend<StrictMock<MockSink>>);
+static_assert(!Backend<int>);
 static_assert(to_string(level::warn) == "WARN");
 
 // CTAD: an rvalue sink is owned, an lvalue sink is bound by reference.
-static_assert(std::is_same_v<decltype(basic_logger{FakeSink{}}), basic_logger<FakeSink>>);
-static_assert(std::is_same_v<decltype(basic_logger{std::declval<FakeSink&>()}), basic_logger<FakeSink&>>);
-static_assert(std::is_same_v<decltype(basic_logger{std::declval<StrictMock<MockSink>&>(), level::warn}),
-                             basic_logger<StrictMock<MockSink>&>>);
+static_assert(std::is_same_v<decltype(logger{FakeSink{}}), logger<FakeSink>>);
+static_assert(std::is_same_v<decltype(logger{std::declval<FakeSink&>()}), logger<FakeSink&>>);
+static_assert(std::is_same_v<decltype(logger{std::declval<StrictMock<MockSink>&>(), level::warn}),
+                             logger<StrictMock<MockSink>&>>);
 
 // Counts how often it is formatted; optionally logs while being formatted.
 template <typename Logger>
@@ -43,10 +43,10 @@ struct probe {
     }
 };
 
-TEST(BasicLoggerTest, WritesMessageWithCallerLocation)
+TEST(LoggerTest, WritesMessageWithCallerLocation)
 {
     FakeSink sink;
-    basic_logger sut{sink};
+    logger sut{sink};
 
     const auto line = std::source_location::current().line() + 1;
     sut.line(level::warn) << "x = " << 42 << ' ' << 1.5;
@@ -55,13 +55,13 @@ TEST(BasicLoggerTest, WritesMessageWithCallerLocation)
     EXPECT_EQ(sink.lines[0].severity, level::warn);
     EXPECT_EQ(sink.lines[0].message, "x = 42 1.5");
     EXPECT_EQ(sink.lines[0].line, line);
-    EXPECT_THAT(sink.lines[0].file, ::testing::EndsWith("basic_logger_test.cpp"));
+    EXPECT_THAT(sink.lines[0].file, ::testing::EndsWith("logger_test.cpp"));
 }
 
-TEST(BasicLoggerTest, DropsLinesBelowThreshold)
+TEST(LoggerTest, DropsLinesBelowThreshold)
 {
     FakeSink sink;
-    basic_logger sut{sink, level::warn};
+    logger sut{sink, level::warn};
 
     sut.line(level::verbose) << "v";
     sut.line(level::debug) << "d";
@@ -73,10 +73,10 @@ TEST(BasicLoggerTest, DropsLinesBelowThreshold)
     EXPECT_EQ(sink.lines[1].message, "e");
 }
 
-TEST(BasicLoggerTest, SetLevelChangesThreshold)
+TEST(LoggerTest, SetLevelChangesThreshold)
 {
     FakeSink sink;
-    basic_logger sut{sink, level::error};
+    logger sut{sink, level::error};
     EXPECT_FALSE(sut.enabled(level::warn));
 
     sut.set_level(level::verbose);
@@ -86,10 +86,10 @@ TEST(BasicLoggerTest, SetLevelChangesThreshold)
     ASSERT_EQ(sink.lines.size(), 1u);
 }
 
-TEST(BasicLoggerTest, DoesNotFormatFilteredValues)
+TEST(LoggerTest, DoesNotFormatFilteredValues)
 {
     FakeSink sink;
-    basic_logger sut{sink, level::error};
+    logger sut{sink, level::error};
     int formatted = 0;
 
     sut.line(level::debug) << probe<decltype(sut)>{&formatted};
@@ -98,10 +98,10 @@ TEST(BasicLoggerTest, DoesNotFormatFilteredValues)
     EXPECT_TRUE(sink.lines.empty());
 }
 
-TEST(BasicLoggerTest, NestedLoggingKeepsLinesSeparate)
+TEST(LoggerTest, NestedLoggingKeepsLinesSeparate)
 {
     FakeSink sink;
-    basic_logger sut{sink};
+    logger sut{sink};
     int formatted = 0;
 
     sut.line(level::warn) << "before " << probe<decltype(sut)>{&formatted, &sut} << " after";
@@ -111,10 +111,10 @@ TEST(BasicLoggerTest, NestedLoggingKeepsLinesSeparate)
     EXPECT_EQ(sink.lines[1].message, "before outer after");
 }
 
-TEST(BasicLoggerTest, EmptyStatementStillProducesALine)
+TEST(LoggerTest, EmptyStatementStillProducesALine)
 {
     FakeSink sink;
-    basic_logger sut{sink};
+    logger sut{sink};
 
     { auto line = sut.line(level::error); }
 
@@ -122,42 +122,42 @@ TEST(BasicLoggerTest, EmptyStatementStillProducesALine)
     EXPECT_EQ(sink.lines[0].message, "");
 }
 
-TEST(BasicLoggerTest, OwnsAnRvalueSink)
+TEST(LoggerTest, OwnsAnRvalueSink)
 {
-    basic_logger sut{FakeSink{}};
+    logger sut{FakeSink{}};
 
     sut.line(level::debug) << "kept";
 
-    sut.with_sink([](FakeSink& owned) {
+    sut.with_backend([](FakeSink& owned) {
         ASSERT_EQ(owned.lines.size(), 1u);
         EXPECT_EQ(owned.lines[0].message, "kept");
     });
 }
 
-TEST(BasicLoggerTest, ThrowingSinkLosesOnlyThatLine)
+TEST(LoggerTest, ThrowingSinkLosesOnlyThatLine)
 {
     struct throwing_sink {
         void write(const log_record&) { throw std::runtime_error{"disk full"}; }
     };
-    basic_logger sut{throwing_sink{}};
+    logger sut{throwing_sink{}};
 
     EXPECT_NO_THROW(sut.line(level::error) << "lost");
 }
 
-TEST(BasicLoggerTest, FilteredLinesNeverReachTheSink)
+TEST(LoggerTest, FilteredLinesNeverReachTheSink)
 {
     StrictMock<MockSink> sink; // any write() fails the test
-    basic_logger sut{sink, level::error};
+    logger sut{sink, level::error};
 
     sut.line(level::verbose) << "v";
     sut.line(level::debug) << "d";
     sut.line(level::warn) << "w";
 }
 
-TEST(BasicLoggerTest, DeliversLinesInStatementOrder)
+TEST(LoggerTest, DeliversLinesInStatementOrder)
 {
     StrictMock<MockSink> sink;
-    basic_logger sut{sink};
+    logger sut{sink};
 
     InSequence seq;
     EXPECT_CALL(sink, write(AllOf(Field(&log_record::severity, level::warn),

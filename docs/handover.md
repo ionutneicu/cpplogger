@@ -34,8 +34,8 @@ not only the description.
 
 ## Next steps
 
-1. **Waiting on Ionut:** answers to the "Decisions needed" table in #1.
-2. Then, on `cpp-20`, one branch and PR per issue, in the order of #1's checklist: #5, #2, #9, #3,
+1. The "Decisions needed" table in #1 is answered, see [decisions.md](decisions.md).
+2. On `cpp-20`, one branch and PR per issue, in the order of #1's checklist: #5, #2, #9, #3,
    #4, then #6 and #7. Tests per the issue, all three presets green.
 3. Then #8 (port to `cpp-11`), or #11 first if the port is far off.
 

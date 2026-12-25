@@ -1,5 +1,5 @@
-// Component tests: the process-wide logger facade with real basic_logger,
-// log_line and function_sink; only the output backend is replaced.
+// Component tests: the process-wide logger facade with real logger,
+// log_line and callback_backend; only the output backend is replaced.
 #include <atomic>
 #include <format>
 #include <iostream>
@@ -22,14 +22,14 @@ class GlobalLoggerTest : public ::testing::Test {
 protected:
     void SetUp() override
     {
-        logger::set_level(level::verbose);
-        logger::set_backend([this](const log_record& record) { m_sink.write(record); });
+        ::logger::set_level(level::verbose);
+        ::logger::set_backend([this](const log_record& record) { m_sink.write(record); });
     }
 
     void TearDown() override
     {
-        logger::set_backend({});
-        logger::set_level(level::verbose);
+        ::logger::set_backend({});
+        ::logger::set_level(level::verbose);
     }
 
     // Written only under the logger's lock; read after worker threads joined.
@@ -38,10 +38,10 @@ protected:
 
 TEST_F(GlobalLoggerTest, FacadeRoutesEachLevelToBackend)
 {
-    logger::verbose() << "v";
-    logger::debug() << "d";
-    logger::warn() << "w";
-    logger::error() << "e";
+    ::logger::verbose() << "v";
+    ::logger::debug() << "d";
+    ::logger::warn() << "w";
+    ::logger::error() << "e";
 
     ASSERT_EQ(m_sink.lines.size(), 4u);
     EXPECT_EQ(m_sink.lines[0].severity, level::verbose);
@@ -53,7 +53,7 @@ TEST_F(GlobalLoggerTest, FacadeRoutesEachLevelToBackend)
 TEST_F(GlobalLoggerTest, ReportsCallerLocationNotHeader)
 {
     const auto line = std::source_location::current().line() + 1;
-    logger::warn() << "here";
+    ::logger::warn() << "here";
 
     ASSERT_EQ(m_sink.lines.size(), 1u);
     EXPECT_EQ(m_sink.lines[0].line, line);
@@ -62,11 +62,11 @@ TEST_F(GlobalLoggerTest, ReportsCallerLocationNotHeader)
 
 TEST_F(GlobalLoggerTest, LegacyLevelNamesStillFilter)
 {
-    logger::set_level(logger::WARN_LEVEL);
-    EXPECT_EQ(logger::get_level(), level::warn);
+    ::logger::set_level(::logger::WARN_LEVEL);
+    EXPECT_EQ(::logger::get_level(), level::warn);
 
-    logger::debug() << "dropped";
-    logger::error() << "kept";
+    ::logger::debug() << "dropped";
+    ::logger::error() << "kept";
 
     ASSERT_EQ(m_sink.lines.size(), 1u);
     EXPECT_EQ(m_sink.lines[0].message, "kept");
@@ -84,7 +84,7 @@ TEST_F(GlobalLoggerTest, ConcurrentWritersNeverInterleaveLines)
             workers.emplace_back([&start, t] {
                 start.arrive_and_wait(); // all threads hit the logger together
                 for (int i = 0; i < per_thread; ++i)
-                    logger::warn() << "t=" << t << " i=" << i;
+                    ::logger::warn() << "t=" << t << " i=" << i;
             });
         }
     }
@@ -115,16 +115,16 @@ TEST_F(GlobalLoggerTest, SetLevelAndSetBackendRaceWithWriters)
             workers.emplace_back([&start] {
                 start.arrive_and_wait();
                 for (int i = 0; i < 500; ++i)
-                    logger::debug() << "i=" << i;
+                    ::logger::debug() << "i=" << i;
             });
         }
         workers.emplace_back([&start, &delivered] {
             start.arrive_and_wait();
             for (int i = 0; i < 200; ++i) {
-                logger::set_level(i % 2 ? level::error : level::verbose);
-                logger::set_backend([&delivered](const log_record&) { ++delivered; });
+                ::logger::set_level(i % 2 ? level::error : level::verbose);
+                ::logger::set_backend([&delivered](const log_record&) { ++delivered; });
             }
-            logger::set_level(level::verbose);
+            ::logger::set_level(level::verbose);
         });
     }
 
@@ -138,7 +138,7 @@ TEST(DefaultBackendTest, PrintsLevelLocationAndMessage)
     auto* const old = std::cout.rdbuf(captured.rdbuf());
 
     const auto where = std::source_location::current();
-    logger::default_backend(log_record{level::error, where, "boom"});
+    ::logger::default_backend(log_record{level::error, where, "boom"});
 
     std::cout.rdbuf(old);
     EXPECT_EQ(captured.str(), std::format("[ERROR][{}({})]: boom\n", where.file_name(), where.line()));

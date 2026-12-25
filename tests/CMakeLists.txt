@@ -13,9 +13,19 @@ set(BUILD_SHARED_LIBS ${_cpplog_shared})
 
 # The logger has no timed waits or sleeps, so there is no sys:: clock and no
 # UNIT_TEST_BUILD variant of the library: tests link the production target.
-add_executable(cpplog_tests basic_logger_test.cpp global_logger_test.cpp)
+add_executable(cpplog_tests backend_test.cpp logger_test.cpp global_logger_test.cpp macro_test.cpp)
 target_link_libraries(cpplog_tests PRIVATE cpplog::cpplog GTest::gmock_main)
 cpplog_enable_warnings(cpplog_tests)
 
+# The global logger's backend is a program-wide, compile-time choice, so a
+# custom one needs its own executable.
+add_executable(cpplog_custom_global_tests custom_global_backend_test.cpp)
+target_compile_definitions(cpplog_custom_global_tests PRIVATE
+    CPPLOG_BACKEND=cpplog_test_backend CPPLOG_BACKEND_HEADER="custom_global_backend.h")
+target_include_directories(cpplog_custom_global_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(cpplog_custom_global_tests PRIVATE cpplog::cpplog GTest::gmock_main)
+cpplog_enable_warnings(cpplog_custom_global_tests)
+
 include(GoogleTest)
 gtest_discover_tests(cpplog_tests)
+gtest_discover_tests(cpplog_custom_global_tests)
