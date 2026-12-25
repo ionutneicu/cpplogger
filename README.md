@@ -1,4 +1,7 @@
 # cpplogger
+
+[![CI](https://github.com/ionutneicu/cpplogger/actions/workflows/ci.yml/badge.svg?branch=cpp-20)](https://github.com/ionutneicu/cpplogger/actions/workflows/ci.yml)
+
 A simple C++20 logging module
 
   Copyright 2024 Ionut Neicu
