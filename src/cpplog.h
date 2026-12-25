@@ -1,19 +1,26 @@
 #pragma once
 
 #include "cpplog_backend.h"
+#include "cpplog_record.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <charconv>
+#include <chrono>
+#include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <format>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <optional>
+#include <ostream>
 #include <source_location>
 #include <span>
-#include <sstream>
+#include <streambuf>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -33,34 +40,84 @@ namespace cpplog {
 
 namespace detail {
 
-// Writes "[LEVEL][file(line)]: message\n" into `buffer` and returns the part
-// used. A line that does not fit is cut and ends in "...\n".
-inline std::string_view format_line(std::span<char> buffer, const log_record& record)
-{
-    constexpr std::string_view cut_mark = "...\n";
-    const auto capacity = static_cast<std::ptrdiff_t>(buffer.size());
-    const auto result = std::format_to_n(buffer.data(), capacity, "[{}][{}({})]: {}\n", to_string(record.severity),
-                                         record.where.file_name(), record.where.line(), record.message);
-    if (result.size <= capacity)
-        return {buffer.data(), static_cast<std::size_t>(result.size)};
-    std::ranges::copy(cut_mark, buffer.data() + (buffer.size() - cut_mark.size()));
-    return {buffer.data(), buffer.size()};
-}
+// The text of a `log << a << b` statement, built without heap allocation.
+// Strings, characters and integers are appended directly. The first value of
+// any other type (or a manipulator, such as std::hex) creates a std::ostream
+// over the same buffer, which then handles the rest.
+template <std::size_t Capacity>
+class message_stream : private std::streambuf {
+public:
+    message_stream() = default;
+    message_stream(const message_stream&) = delete;
+    message_stream& operator=(const message_stream&) = delete;
+
+    template <typename T>
+    void write(const T& value)
+    {
+        if (!m_stream) {
+            if constexpr (StringLike<T>) {
+                m_text.append(view_of(value));
+                return;
+            } else if constexpr (std::same_as<T, char>) {
+                m_text.put(value);
+                return;
+            } else if constexpr (plain_integer<T>) {
+                std::array<char, 24> digits;
+                const auto end = std::to_chars(digits.data(), digits.data() + digits.size(), value).ptr;
+                m_text.append({digits.data(), static_cast<std::size_t>(end - digits.data())});
+                return;
+            } else {
+                m_stream.emplace(static_cast<std::streambuf*>(this));
+            }
+        }
+        *m_stream << value;
+    }
+
+    [[nodiscard]] std::string_view finish() noexcept { return m_text.finish(); }
+
+private:
+    // The integers a stream prints as numbers.
+    template <typename T>
+    static constexpr bool plain_integer =
+        std::same_as<T, short> || std::same_as<T, unsigned short> || std::same_as<T, int> ||
+        std::same_as<T, unsigned> || std::same_as<T, long> || std::same_as<T, unsigned long> ||
+        std::same_as<T, long long> || std::same_as<T, unsigned long long>;
+
+    int_type overflow(int_type c) override
+    {
+        if (!traits_type::eq_int_type(c, traits_type::eof()))
+            m_text.put(traits_type::to_char_type(c));
+        return traits_type::not_eof(c);
+    }
+
+    // Always reports success: a cut line is marked, it is not a stream error.
+    std::streamsize xsputn(const char* text, std::streamsize size) override
+    {
+        m_text.append({text, static_cast<std::size_t>(size)});
+        return size;
+    }
+
+    std::array<char, Capacity> m_storage;
+    text_buffer m_text{m_storage};
+    std::optional<std::ostream> m_stream;
+};
 
 } // namespace detail
 
-// Collects one statement (`log.line(l) << a << b;`) and hands it to the logger
-// when the statement ends. Each statement owns its buffer, so a value whose
-// operator<< logs on the same thread cannot mix two lines. Nothing is
-// formatted when the level is filtered out.
+// Collects one statement (`log.line(l) << a << b;`) on the stack and hands it
+// to the logger when the statement ends. Each statement owns its buffer, so a
+// value whose operator<< logs on the same thread cannot mix two lines. Nothing
+// is formatted when the level is filtered out.
 template <typename Logger>
 class [[nodiscard]] log_line {
 public:
     log_line(Logger& logger, level severity, std::source_location where)
         : m_logger(logger), m_severity(severity), m_where(where)
     {
-        if (m_logger.enabled(m_severity))
+        if (m_logger.enabled(m_severity)) {
+            m_time = std::chrono::system_clock::now();
             m_stream.emplace();
+        }
     }
 
     log_line(const log_line&) = delete;
@@ -71,7 +128,7 @@ public:
         if (!m_stream)
             return;
         try {
-            m_logger.write(log_record{m_severity, m_where, m_stream->view()});
+            m_logger.write(log_record{m_severity, m_where, m_stream->finish(), m_time});
         } catch (...) {
             // A destructor must not throw; a failing backend loses this one line.
         }
@@ -81,7 +138,7 @@ public:
     log_line& operator<<(const T& value)
     {
         if (m_stream)
-            *m_stream << value;
+            m_stream->write(value);
         return *this;
     }
 
@@ -89,8 +146,44 @@ private:
     Logger& m_logger;
     level m_severity;
     std::source_location m_where;
-    std::optional<std::ostringstream> m_stream;
+    std::chrono::system_clock::time_point m_time;
+    std::optional<detail::message_stream<Logger::traits::max_line_length>> m_stream;
 };
+
+namespace detail {
+
+// What a LOG_* macro calls with its arguments. Without a format string it
+// starts a `<<` statement; with one it logs the line. The logger, when given,
+// was already picked by the macro.
+template <typename Logger>
+class log_call {
+public:
+    log_call(Logger& logger, level severity, std::source_location where) noexcept
+        : m_logger(logger), m_severity(severity), m_where(where)
+    {}
+
+    log_line<Logger> operator()() const { return {m_logger, m_severity, m_where}; }
+    log_line<Logger> operator()(Logger&) const { return {m_logger, m_severity, m_where}; }
+
+    template <typename... Args>
+    void operator()(std::format_string<decoded_t<Args>&...> format, const Args&... args) const noexcept
+    {
+        m_logger.log(m_severity, m_where, format, args...);
+    }
+
+    template <typename... Args>
+    void operator()(Logger&, std::format_string<decoded_t<Args>&...> format, const Args&... args) const noexcept
+    {
+        m_logger.log(m_severity, m_where, format, args...);
+    }
+
+private:
+    Logger& m_logger;
+    level m_severity;
+    std::source_location m_where;
+};
+
+} // namespace detail
 
 // A logger composed with its backend by value (production) or by lvalue
 // reference (tests bind a Fake or a StrictMock without copying it), chosen
@@ -142,14 +235,54 @@ public:
         return {*this, severity, where};
     }
 
+    // Used by the LOG_* macros: `log.at(level)("x = {}", x)`.
+    [[nodiscard]] detail::log_call<logger> at(level severity,
+                                              std::source_location where = std::source_location::current()) noexcept
+    {
+        return {*this, severity, where};
+    }
+
+    // Logs one line from a format string, which is checked at compile time.
+    // Allocates nothing itself and never throws: a failing backend loses the
+    // line.
+    template <typename... Args>
+    void log(level severity, std::source_location where, std::format_string<detail::decoded_t<Args>&...> format,
+             const Args&... args) noexcept
+    {
+        static_assert(detail::min_payload_size<Args...> <= payload_capacity,
+                      "cpplog: these arguments do not fit in one record; raise max_line_length");
+        if (!enabled(severity))
+            return;
+        std::array<std::byte, payload_capacity> payload;
+        const std::string_view text = format.get();
+        detail::record_header header{.format_arguments = &detail::format_payload<Args...>,
+                                     .format = text.data(),
+                                     .where = where,
+                                     .time = std::chrono::system_clock::now(),
+                                     .format_size = static_cast<std::uint32_t>(text.size()),
+                                     .payload_size = 0,
+                                     .severity = severity,
+                                     .cut = false};
+        const encoded result = detail::encode_payload(payload, args...);
+        header.payload_size = static_cast<std::uint32_t>(result.size);
+        header.cut = result.cut;
+        try {
+            write(header, std::span<const std::byte>{payload}.first(result.size));
+        } catch (...) {
+            // Logging must not break the caller.
+        }
+    }
+
     void write(const log_record& record)
     {
         std::lock_guard lock{m_mutex};
         if constexpr (traits::log_config) {
             if (!m_config_logged && enabled(level::verbose)) {
                 m_config_logged = true;
-                const std::string config = describe_config();
-                deliver(log_record{level::verbose, m_created_at, config});
+                std::array<char, traits::max_line_length> buffer;
+                detail::text_buffer text{buffer};
+                format_config(detail::text_buffer::iterator{text});
+                deliver(log_record{level::verbose, m_created_at, text.finish(), record.time});
             }
         }
         deliver(record);
@@ -173,15 +306,36 @@ public:
     // detected, but it shows here with its default value.
     [[nodiscard]] static std::string describe_config()
     {
-        return std::format("cpplog config: async={} format_on_consumer={} batch_size={} flush_interval={}us "
-                           "queue_capacity={} max_producers={} record_size={} max_line_length={} on_full={} min_level={}",
-                           traits::async, traits::format_on_consumer, traits::batch_size,
-                           std::chrono::duration_cast<std::chrono::microseconds>(traits::flush_interval).count(),
-                           traits::queue_capacity, traits::max_producers, traits::record_size, traits::max_line_length,
-                           to_string(traits::on_full), to_string(traits::min_level));
+        std::string text;
+        format_config(std::back_inserter(text));
+        return text;
     }
 
 private:
+    // Without a consumer thread a record never leaves the caller's stack, so
+    // it can hold as much as the longest line.
+    static constexpr std::size_t payload_capacity = traits::max_line_length;
+
+    template <typename Out>
+    static void format_config(Out out)
+    {
+        std::format_to(out,
+                       "cpplog config: async={} format_on_consumer={} batch_size={} flush_interval={}us "
+                       "queue_capacity={} max_producers={} record_size={} max_line_length={} on_full={} min_level={}",
+                       traits::async, traits::format_on_consumer, traits::batch_size,
+                       std::chrono::duration_cast<std::chrono::microseconds>(traits::flush_interval).count(),
+                       traits::queue_capacity, traits::max_producers, traits::record_size, traits::max_line_length,
+                       to_string(traits::on_full), to_string(traits::min_level));
+    }
+
+    void write(const detail::record_header& header, std::span<const std::byte> payload)
+    {
+        std::array<char, traits::max_line_length> buffer;
+        detail::text_buffer message{buffer};
+        detail::format_message(header, payload, message);
+        write(log_record{header.severity, header.where, message.finish(), header.time});
+    }
+
     void deliver(const log_record& record)
     {
         if constexpr (BatchBackend<backend_type> || LineBackend<backend_type>) {
@@ -326,8 +480,15 @@ void set_backend(F&& callback)
 
 namespace detail {
 
-// LOG_WARN() logs to the global logger, LOG_WARN(log) to `log`.
+// Picks the logger from a macro's first argument: LOG_WARN() and
+// LOG_WARN("...") use the global logger, LOG_WARN(log) and LOG_WARN(log, "...")
+// use `log`.
 inline global_logger_type& select_logger() { return global_logger(); }
+template <std::size_t N>
+global_logger_type& select_logger(const char (&)[N])
+{
+    return global_logger();
+}
 template <typename B>
 logger<B>& select_logger(logger<B>& chosen)
 {
@@ -379,25 +540,32 @@ struct logger {
     // An empty backend restores default_backend.
     static void set_backend(backend_t backend) { cpplog::set_backend(std::move(backend)); }
 
-    // Writes "[LEVEL][file(line)]: message" to std::cout.
+    // Writes "TIME [LEVEL][file(line)]: message" to std::cout.
     static void default_backend(const cpplog::log_record& record) { cpplog::callback_backend{}.write(record); }
 #endif
 };
 
-// CPPLOG_WARN(log) << a << b;   or, for the global logger,   CPPLOG_WARN() << a;
+// CPPLOG_WARN("x = {}", x);        global logger, std::format syntax
+// CPPLOG_WARN(log, "x = {}", x);   another logger
+// CPPLOG_WARN() << "x = " << x;    CPPLOG_WARN(log) << "x = " << x;
+//
 // The arguments of a filtered-out line are not evaluated, and levels below the
 // backend's min_level generate no code. The switch keeps a macro used as the
-// body of an unbraced if/else from capturing the else.
-#define CPPLOG_DETAIL_LOG(severity, ...)                                                                            \
-    switch (0)                                                                                                      \
-    case 0:                                                                                                         \
-    default:                                                                                                        \
-        if constexpr (!std::remove_reference_t<decltype(::cpplog::detail::select_logger(__VA_ARGS__))>::compiled_in( \
-                          severity)) {                                                                              \
-        } else if (auto& cpplog_detail_logger = ::cpplog::detail::select_logger(__VA_ARGS__);                       \
-                   !cpplog_detail_logger.enabled(severity)) {                                                       \
-        } else                                                                                                      \
-            cpplog_detail_logger.line(severity)
+// body of an unbraced if/else from capturing the else. EXPAND is for MSVC's
+// traditional preprocessor, which passes __VA_ARGS__ on as one argument.
+#define CPPLOG_DETAIL_EXPAND(x) x
+#define CPPLOG_DETAIL_FIRST_OF(first, ...) first
+#define CPPLOG_DETAIL_SELECT(...) \
+    ::cpplog::detail::select_logger(CPPLOG_DETAIL_EXPAND(CPPLOG_DETAIL_FIRST_OF(__VA_ARGS__, 0)))
+#define CPPLOG_DETAIL_LOG(severity, ...)                                                                          \
+    switch (0)                                                                                                    \
+    case 0:                                                                                                       \
+    default:                                                                                                      \
+        if constexpr (!std::remove_reference_t<decltype(CPPLOG_DETAIL_SELECT(__VA_ARGS__))>::compiled_in(severity)) { \
+        } else if (auto& cpplog_detail_logger = CPPLOG_DETAIL_SELECT(__VA_ARGS__);                                \
+                   !cpplog_detail_logger.enabled(severity)) {                                                     \
+        } else                                                                                                    \
+            cpplog_detail_logger.at(severity)(__VA_ARGS__)
 
 #define CPPLOG_VERBOSE(...) CPPLOG_DETAIL_LOG(::cpplog::level::verbose, __VA_ARGS__)
 #define CPPLOG_DEBUG(...) CPPLOG_DETAIL_LOG(::cpplog::level::debug, __VA_ARGS__)

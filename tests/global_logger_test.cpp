@@ -141,7 +141,7 @@ TEST(DefaultBackendTest, PrintsLevelLocationAndMessage)
     ::logger::default_backend(log_record{level::error, where, "boom"});
 
     std::cout.rdbuf(old);
-    EXPECT_EQ(captured.str(), std::format("[ERROR][{}({})]: boom\n", where.file_name(), where.line()));
+    EXPECT_EQ(captured.str(), std::format("1970-01-01T00:00:00.000000Z [ERROR][{}({})]: boom\n", where.file_name(), where.line()));
 }
 
 } // namespace

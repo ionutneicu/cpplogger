@@ -21,7 +21,6 @@ using ::testing::ElementsAre;
 using ::testing::EndsWith;
 using ::testing::HasSubstr;
 using ::testing::InSequence;
-using ::testing::StartsWith;
 using ::testing::StrictMock;
 
 struct line_writer {
@@ -148,7 +147,7 @@ TEST(BackendTest, LineBackendGetsOneFormattedLine)
     sut.line(level::warn) << "x = " << 42;
 
     ASSERT_EQ(backend.lines.size(), 1u);
-    EXPECT_THAT(backend.lines[0], StartsWith("[WARN]["));
+    EXPECT_THAT(backend.lines[0], HasSubstr("Z [WARN]["));
     EXPECT_THAT(backend.lines[0], EndsWith(")]: x = 42\n"));
 }
 
@@ -242,7 +241,7 @@ TEST(BackendTest, FirstLineReportsTheOptionsInEffect)
     sut.line(level::warn) << "second";
 
     ASSERT_EQ(backend.lines.size(), 3u);
-    EXPECT_THAT(backend.lines[0], StartsWith("[VERBOSE]["));
+    EXPECT_THAT(backend.lines[0], HasSubstr("Z [VERBOSE]["));
     EXPECT_THAT(backend.lines[0], HasSubstr("backend_test.cpp"));
     EXPECT_THAT(backend.lines[0], HasSubstr(" batch_size=3 flush_interval=50000us "));
     EXPECT_THAT(backend.lines[1], EndsWith("first\n"));

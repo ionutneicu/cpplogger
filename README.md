@@ -10,12 +10,15 @@ A simple C++20 logging module
   Features:
      - simple
      - lightweight
+     - std::format-like access, checked at compile time
+           LOG_WARN("some text {}", variable);
      - C++ ostream-like access
            LOG_WARN() << "some text " << variable << ... ;
      - no std::endl needed after every line ;)
      - reports the caller's file and line (std::source_location)
      - supports multithreading: lines never interleave, level and backend can change while threads log
      - arguments of filtered-out lines are not evaluated
+     - a LOG call allocates nothing on the heap
      - header-only, configured at compile time through the backend type
      - extensible with other backends ( see examples )
      - Keep It Simple and Youre Ain't Gonna Need It ;) - easy to customize
@@ -30,15 +33,33 @@ cpplog::set_backend([](std::string_view line) { // optional, default prints to s
     std::fwrite(line.data(), 1, line.size(), stderr);
 });
 
-LOG_WARN() << "x = " << x;
+LOG_WARN("x = {}", x);
+LOG_WARN() << "x = " << x;   // the same line
 ```
+
+This prints `2026-12-25T21:56:59.123456Z [WARN][main.cpp(12)]: x = 42`. The time is UTC, taken when the
+LOG call is made.
 
 The callback takes one formatted line (`std::string_view`, ending in a newline), a batch of
 them (`std::span<const std::string_view>`), or a `cpplog::log_record` (`severity`, `where`,
-`message`) to format itself. What it receives is valid only during the call.
+`message`, `time`) to format itself. What it receives is valid only during the call.
 
 `<syslog.h>` also defines `LOG_DEBUG`. In files that include both, define
 `CPPLOG_NO_SHORT_MACROS` before including `cpplog.h` and use `CPPLOG_WARN()` and friends.
+
+## What can be logged
+
+`LOG_WARN("{}", x)` copies `x` into a fixed-size record on the stack, so it accepts:
+
+- strings (`std::string`, `std::string_view`, `const char*`, `char[N]`): their characters are copied;
+- trivially copyable types with a `std::formatter`, which includes all numbers;
+- any other type with a `cpplog::codec` specialization, which says how to copy it into the record.
+  See `cpplog_record.h`.
+
+Anything else does not compile. `LOG_WARN() << x` accepts every type with an `operator<<`, and formats it
+at once. A message longer than `max_line_length` is cut and ends in `...`.
+
+A LOG call itself never allocates. Your backend, `operator<<`, `std::formatter` or codec still can.
 
 ## Your own backend
 
@@ -54,7 +75,7 @@ struct my_file {
 
 cpplog::logger app_log{my_file{}};                    // owns the backend
 cpplog::logger test_log{fake, cpplog::level::debug};  // an lvalue is bound by reference
-LOG_WARN(app_log) << "x = " << x;
+LOG_WARN(app_log, "x = {}", x);
 ```
 
 For a type you cannot change, specialize `cpplog::backend_traits` with only the options you
@@ -108,7 +129,7 @@ to the include path.
 
 Past decisions, how the shared C++ skills are used here, development setup and the current
 handover are in [docs/](docs/README.md). Planned work is tracked in GitHub issue #1.
-- `logger::warn()` and `logger::set_backend()` still work. Prefer `LOG_WARN()`, which does not evaluate
+- `logger::warn()` and `logger::set_backend()` still work. Prefer `LOG_WARN(...)`, which does not evaluate
   the arguments of filtered-out lines.
 - `cpplog::logger` is now the logger class itself. The old static interface is `::logger`, so write
   `logger::warn()`, not `cpplog::logger::warn()`.

@@ -20,12 +20,12 @@ int main()
     cpplog::set_backend([](std::string_view line) { std::fwrite(line.data(), 1, line.size(), stdout); });
 
     for (int i = 0; i < 3; ++i) {
-        LOG_VERBOSE() << "filtered out, never evaluated: i = " << i;
-        LOG_DEBUG() << "i = " << i;
+        LOG_VERBOSE("filtered out, never evaluated: i = {}", i);
+        LOG_DEBUG("i = {}", i);
         LOG_WARN() << "i = " << i;
     }
 
     // A second logger with its own backend and level.
     cpplog::logger errors{stderr_backend{}};
-    LOG_ERROR(errors) << "something failed";
+    LOG_ERROR(errors, "something failed: {}", "disk full");
 }
