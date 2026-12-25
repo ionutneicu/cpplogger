@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [cpp-20]
+  pull_request:
+    branches: [cpp-20]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: ${{ matrix.toolchain.cxx }} ${{ matrix.preset }}
+    runs-on: ${{ matrix.toolchain.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported version of each compiler and the newest one on
+        # the runner images.
+        toolchain:
+          - { os: ubuntu-24.04, cxx: g++-13 }
+          - { os: ubuntu-26.04, cxx: g++-15 }
+          - { os: ubuntu-24.04, cxx: clang++-17 }
+          - { os: ubuntu-26.04, cxx: clang++-22 }
+        preset: [dev, asan, tsan]
+    env:
+      CXX: ${{ matrix.toolchain.cxx }}
+    steps:
+      - uses: actions/checkout@v7
+      # Older TSan runtimes abort at startup when the kernel uses more mmap
+      # randomization than their shadow memory layout allows for.
+      - name: Lower mmap randomization
+        if: matrix.preset == 'tsan'
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - run: cmake --preset ${{ matrix.preset }} -G Ninja
+      - run: cmake --build --preset ${{ matrix.preset }}
+      - run: ctest --preset ${{ matrix.preset }}
+
+  msvc:
+    name: MSVC dev
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # Static: the library exports no symbols, so a DLL build cannot link yet.
+      - run: cmake --preset dev -DBUILD_SHARED_LIBS=OFF
+      - run: cmake --build --preset dev --config Debug
+      - run: ctest --preset dev -C Debug
+
+  too-old-toolchain:
+    name: ${{ matrix.name }} is sent to cpp-11
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: g++-12 (no <format>), cxx: g++-12, flags: "" }
+          - { name: -std=c++17, cxx: g++-13, flags: -std=c++17 }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Including the header fails with the hint
+        run: >
+          .github/scripts/expect-cpp11-hint.sh
+          ${{ matrix.cxx }} ${{ matrix.flags || '-std=c++20' }} -fsyntax-only -x c++ src/cpplog.h
+      - name: CMake stops at configure time with the hint
+        if: matrix.flags == ''
+        run: >
+          .github/scripts/expect-cpp11-hint.sh
+          cmake -B build/old -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}

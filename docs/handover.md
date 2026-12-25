@@ -7,7 +7,8 @@
   stops pre-C++20 toolchains. All three presets pass with warnings as errors.
 - **`cpp-11`**: the original C++11 code plus a README pointer to `cpp-20`. Still has the old bugs
   (#11).
-- No PRs open, no CI (#10).
+- CI (#10) builds and tests `cpp-20` on GCC, Clang and MSVC: `.github/workflows/ci.yml`. `cpp-11` has
+  none until it has tests (#11 or #8).
 - The low-latency design is not implemented. It is reviewed in GitHub issues #1 to #13 first.
 
 ## Issue map
@@ -37,7 +38,6 @@ not only the description.
 2. Then, on `cpp-20`, one branch and PR per issue, in the order of #1's checklist: #5, #2, #9, #3,
    #4, then #6 and #7. Tests per the issue, all three presets green.
 3. Then #8 (port to `cpp-11`), or #11 first if the port is far off.
-4. #10 (CI) can go in any time; it is independent.
 
 ## Pending outside the code
 
