@@ -25,8 +25,8 @@ your thread
 LOG_WARN("user = {}", user)
   1. check the level         filtered out: stop, the arguments are not even evaluated
   2. copy the values         into a record on the stack
-  3. put the line together   "user = ana"
-  4. write it                your backend's write(), one thread at a time
+  3. format the line         "user = ana", calls your formatters
+  4. write the line          calls your backend, one thread at a time
 LOG_WARN returns
 user = "bob"                 the line is already written
 ```
@@ -46,13 +46,29 @@ your thread                                  consumer thread
 LOG_WARN("user = {}", user)
   1. check the level
   2. copy the values into a record
-  3. mark the record as ready  ----------->  4. put the line together   "user = ana"
-LOG_WARN returns                             5. write it                your backend's write()
+  3. mark the record as ready  ----------->  4. format the line   "user = ana", calls your formatters
+LOG_WARN returns                             5. write the line    calls your backend
 user = "bob"                                 the record still says "ana"
 ```
 
 After step 3 you can change or destroy your variables. The record is in a ring buffer, a block of
 memory reserved in advance for your thread ([#9]). The consumer thread ([#3]) reads it from there.
+
+## What you can plug in
+
+Formatting and writing are separate steps, and you can provide code for each. cpplogger decides when
+to call it.
+
+| | Formatter | Backend |
+| :--- | :--- | :--- |
+| What it does | turns **one value** of your type into text | sends **the finished line** somewhere: a file, the console, the network |
+| What you write | enum: an `operator<<` or a `std::formatter`. Struct: a [codec](#codecs) for `{}`, an `operator<<` for `<<` | a function for `cpplog::set_backend`, or a type with a `write()` |
+| When you need it | only to log your own types | only if printing to the console is not enough |
+| If it throws | with `{}`, the line says `[cpplog: formatting failed]` | the line is lost, your program continues |
+
+cpplogger builds the rest of the line itself: the time, the level and the place in the source. To lay
+out the line yourself, write a backend that takes a `cpplog::log_record`. It gets these parts and the
+formatted message separately.
 
 ## What applies to which mode
 
