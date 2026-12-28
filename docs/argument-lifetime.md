@@ -41,15 +41,25 @@ bare number by accident. The value is copied during the call and printed when th
 so the text must depend only on the value. Text from `operator<<` takes string options such as
 `{:>8}` and is cut at 128 characters. To log the number on purpose, use a `static_cast`.
 
-**Why a `static const` string is still copied.** A function cannot tell a literal from a local
-buffer: both arrive as `const char (&)[N]` or `const char*`. Keeping only the pointer could leave
-another thread reading freed memory. The format string is the exception, because it must be a
-compile-time constant. To log static text without a copy, put it in the format string:
-`LOG_WARN("state = idle")`.
+**Why only the format string is not copied.** It is constant and lives as long as the program:
+`std::format_string` accepts only a compile-time constant, so the compiler proves it. Nothing can
+change or free it after the call, and a pointer is enough.
 
-Taking only `std::string_view` would not change this. A view does not say who owns its characters, and
-a `std::string` converts to one silently. The logger already takes strings as views internally, so no
-`std::string` is built.
+For an argument there is no such proof, even if it is a literal or a `static const` string: it arrives
+as `const char*`, `const char (&)[N]` or `const std::string&`, exactly like a local one that is about
+to change. `const` there means only that the logger will not modify it. So every argument is copied.
+To log static text without a copy, put it in the format string: `LOG_WARN("state = idle")`.
+
+**How a `std::string` is frozen.** The caller owns it and can change or destroy it right after the
+call, wherever the standard library keeps its characters. So the logger:
+
+1. reads it through a `std::string_view`, which builds no `std::string` and allocates nothing;
+2. copies the characters into the record;
+3. gives the formatter a `std::string_view` of **that copy**, which nobody modifies.
+
+The copy in step 2 is what freezes it. A `std::string_view` of the caller's string is read-only, but
+it still points at the caller's characters, so it would show a later change, or dangle. A
+`static const std::string` would keep its first value for every later call, and could allocate.
 
 **`LOG_WARN() << x`** formats each value at once, on the calling thread. Only finished text travels
 further, in both modes, and the caller pays for the formatting.
