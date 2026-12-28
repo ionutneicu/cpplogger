@@ -17,6 +17,36 @@ user = "bob";                  // async: the line may not be written yet
 The log must say `ana` in both cases. For sync that comes for free. For async, the values have to be
 **copied during the call**. Most of this document is about that copy.
 
+## The three steps, and who does them
+
+Every line goes through up to three steps:
+
+1. **Copy** the values, not references to them, so that later changes do not matter.
+2. **Format** the line: turn the values into text.
+3. **Persist** it: pass the text to your backend, which writes it. Lines can be grouped into batches,
+   with one flush per batch.
+
+The first step always belongs to the thread that logs, because only there the values are sure to
+exist. The others can move to another thread, the *consumer*. That gives these options:
+
+| | Your thread | Consumer thread | Status |
+| :--- | :--- | :--- | :--- |
+| **Sync** | copy, format, persist | none | works, the default |
+| **Async, consumer formats** | copy | format, persist | planned, the default for async |
+| **Async, producer formats** | format | persist | planned, `format_on_consumer = false` |
+
+- **Sync** is the simplest, but your code waits for the file or the console.
+- **Consumer formats** should give the shortest LOG call. One thread formats for everybody, so it may
+  fall behind when many threads log.
+- **Producer formats** makes the LOG call longer, but shares the work between the threads. The values
+  need no copy, because they become text before the call returns. Only the text is passed on.
+
+These are expectations, not measurements. Benchmarks will decide between the two async options, and
+the answer may depend on the machine ([#20]).
+
+A fourth option, a separate thread for each step, is not planned: every line would be handed over
+twice, and the program would have one more thread.
+
 ## Synchronous logging
 
 ```text
@@ -38,7 +68,7 @@ sync logging can skip it.
 
 ## Asynchronous logging
 
-A backend asks for it with `async = true`.
+A backend asks for it with `async = true`. This is the flow when the consumer formats:
 
 ```text
 your thread                                  consumer thread
@@ -53,6 +83,9 @@ user = "bob"                                 the record still says "ana"
 
 After step 3 you can change or destroy your variables. The record is in a ring buffer, a block of
 memory reserved in advance for your thread ([#9]). The consumer thread ([#3]) reads it from there.
+
+When the producer formats, step 2 becomes "format the line", and the record holds the finished text
+instead of the values. The rest is the same.
 
 ## What you can plug in
 
@@ -74,7 +107,7 @@ formatted message separately.
 
 | | Sync | Async |
 | :--- | :--- | :--- |
-| Values are copied into a record | done, but not needed | **needed** |
+| Values are copied into a record | done, but not needed | **needed**, unless the producer formats |
 | Structs and pointers need a [codec](#codecs) | same rule, but not needed | **needed**, what they point to may be gone |
 | An enum must say how it prints | yes, so that the log is readable | yes, for the same reason |
 | The format string is fixed at compile time | yes, so that the compiler can check it | yes, and so that a pointer to it stays valid |
@@ -251,3 +284,4 @@ The rules are the same everywhere, but older versions of C++ have fewer tools to
 [#9]: https://github.com/ionutneicu/cpplogger/issues/9
 [#14]: https://github.com/ionutneicu/cpplogger/issues/14
 [#18]: https://github.com/ionutneicu/cpplogger/issues/18
+[#20]: https://github.com/ionutneicu/cpplogger/issues/20
