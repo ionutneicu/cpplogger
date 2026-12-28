@@ -14,7 +14,7 @@ set(BUILD_SHARED_LIBS ${_cpplog_shared})
 # The logger has no timed waits or sleeps, so there is no sys:: clock and no
 # UNIT_TEST_BUILD variant of the library: tests link the production target.
 add_executable(cpplog_tests backend_test.cpp logger_test.cpp global_logger_test.cpp macro_test.cpp
-    record_test.cpp)
+    record_test.cpp argument_lifetime_test.cpp)
 target_link_libraries(cpplog_tests PRIVATE cpplog::cpplog GTest::gmock_main)
 cpplog_enable_warnings(cpplog_tests)
 

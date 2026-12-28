@@ -78,6 +78,9 @@ struct streamable {
 
 const std::string long_text(5000, 'x');
 
+enum class state { idle };
+std::ostream& operator<<(std::ostream& os, state) { return os << "idle"; }
+
 template <typename Logger>
 void expect_no_line_allocates(Logger& log)
 {
@@ -88,6 +91,7 @@ void expect_no_line_allocates(Logger& log)
     expect_no_allocation("<< text and integers", [&] { LOG_WARN(log) << "int " << 42 << ' ' << long_text; });
     // Creating a std::ostream allocates inside Microsoft's standard library.
 #if !defined(_MSC_VER)
+    expect_no_allocation("enum", [&] { LOG_WARN(log, "{}", state::idle); });
     expect_no_allocation("<< other types", [&] { LOG_WARN(log) << 2.5 << ' ' << streamable{} << long_text; });
 #endif
 }

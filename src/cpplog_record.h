@@ -3,6 +3,7 @@
 // How the arguments of LOG_WARN("x = {}", x) travel from the caller to the
 // code that formats them: encoded into a fixed-size record, without heap
 // allocation, and decoded from it. Specialize cpplog::codec for your types.
+// What is copied and when: docs/argument-lifetime.md.
 
 #include "cpplog_backend.h"
 
@@ -18,8 +19,11 @@
 #include <format>
 #include <iterator>
 #include <memory>
+#include <optional>
+#include <ostream>
 #include <source_location>
 #include <span>
+#include <streambuf>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -33,8 +37,11 @@ struct encoded {
     bool cut = false; // the value did not fit whole; the line is marked "..."
 };
 
-// How a value is copied into a record. Trivially copyable types with a
-// std::formatter, and strings, need no codec. For other types specialize it:
+// How a value is copied into a record. Numbers, bool, char, void pointers,
+// strings, and enums with an operator<< or a std::formatter, need no codec. Any
+// other type, every struct included, does not compile without one, because
+// copying its bytes would not copy what its members point to. For such a type
+// specialize it:
 //
 //   template <> struct cpplog::codec<my_type> {
 //       static constexpr std::size_t min_size = 8;   // room encode() always gets
@@ -65,8 +72,35 @@ concept HasCodec = requires(const T& value, std::span<std::byte> room, std::span
     { codec<T>::decode(bytes) } -> Formattable;
 };
 
+// Values that refer to nothing else, so a copy of their bytes is a snapshot.
+// Other pointers are left out: a formatter for them would read the target late.
 template <typename T>
-concept CopiedAsBytes = !HasCodec<T> && !StringLike<T> && std::is_trivially_copyable_v<T> && Formattable<T>;
+concept PlainValue = std::is_arithmetic_v<T> || std::is_null_pointer_v<T> || std::same_as<T, void*> ||
+                     std::same_as<T, const void*>;
+
+// Stands in for a std::ostream, but only for functions that take one by
+// reference: the members that print an int are not found.
+struct ostream_stand_in {
+    operator std::ostream&() const;
+};
+
+// An enum with its own operator<<. An unscoped enum converts to int, so for it
+// `stream << value` compiles without one and would print a bare number.
+template <typename T>
+concept StreamedEnum =
+    std::is_enum_v<T> &&
+    ((!std::is_convertible_v<T, std::underlying_type_t<T>> &&
+      requires(std::ostream& stream, const T& value) { { stream << value } -> std::convertible_to<std::ostream&>; }) ||
+     requires(const ostream_stand_in& stream, const T& value) { { stream << value } -> std::convertible_to<std::ostream&>; });
+
+// An enum the program says how to print, with an operator<< or a
+// std::formatter. Either one serves both format strings and `<<`; with both,
+// each uses its own.
+template <typename T>
+concept PrintableEnum = StreamedEnum<T> || (std::is_enum_v<T> && Formattable<T>);
+
+template <typename T>
+concept CopiedAsBytes = !HasCodec<T> && (PlainValue<T> || std::is_enum_v<T>) && Formattable<T>;
 
 using length_prefix = std::uint32_t;
 
@@ -85,9 +119,12 @@ std::string_view view_of(const T& text) noexcept
 // least, how to write it and how to read it back.
 template <typename T>
 struct argument {
-    static_assert(HasCodec<T> || StringLike<T> || CopiedAsBytes<T>,
-                  "cpplog: this type cannot be logged with a format string. It must be trivially copyable and have a "
-                  "std::formatter, or have a cpplog::codec specialization with a noexcept encode()");
+    static_assert(!std::is_enum_v<T>,
+                  "cpplog: logging an enum needs an operator<<(std::ostream&, E) or a std::formatter for it");
+    static_assert(std::is_enum_v<T> || HasCodec<T> || StringLike<T> || CopiedAsBytes<T>,
+                  "cpplog: this type cannot be logged with a format string. It must be a number, bool, char, void "
+                  "pointer, string, or printable enum, or have a cpplog::codec specialization with a noexcept "
+                  "encode()");
     static constexpr std::size_t min_size = 0;
     static encoded write(const T&, std::span<std::byte>) noexcept { return {0}; }
     static int read(std::span<const std::byte>&) { return 0; }
@@ -238,6 +275,125 @@ private:
     std::size_t m_size = 0;
     bool m_cut = false;
 };
+
+// The text of a `log << a << b` statement, built without heap allocation.
+// Strings, characters and integers are appended directly. The first value of
+// any other type (or a manipulator, such as std::hex) creates a std::ostream
+// over the same buffer, which then handles the rest.
+template <std::size_t Capacity>
+class message_stream : private std::streambuf {
+public:
+    message_stream() = default;
+    message_stream(const message_stream&) = delete;
+    message_stream& operator=(const message_stream&) = delete;
+
+    template <typename T>
+    void write(const T& value)
+    {
+        static_assert(!std::is_enum_v<T> || PrintableEnum<T>,
+                      "cpplog: logging an enum needs an operator<<(std::ostream&, E) or a std::formatter for it");
+        if constexpr (std::is_enum_v<T> && !StreamedEnum<T> && PrintableEnum<T>) {
+            std::format_to(text_buffer::iterator{m_text}, "{}", value);
+        } else {
+            append_or_stream(value);
+        }
+    }
+
+    [[nodiscard]] std::string_view finish() noexcept { return m_text.finish(); }
+
+private:
+    template <typename T>
+    void append_or_stream(const T& value)
+    {
+        if (!m_stream) {
+            if constexpr (StringLike<T>) {
+                m_text.append(view_of(value));
+                return;
+            } else if constexpr (std::same_as<T, char>) {
+                m_text.put(value);
+                return;
+            } else if constexpr (plain_integer<T>) {
+                std::array<char, 24> digits;
+                const auto end = std::to_chars(digits.data(), digits.data() + digits.size(), value).ptr;
+                m_text.append({digits.data(), static_cast<std::size_t>(end - digits.data())});
+                return;
+            } else {
+                m_stream.emplace(static_cast<std::streambuf*>(this));
+            }
+        }
+        *m_stream << value;
+    }
+
+    // The integers a stream prints as numbers.
+    template <typename T>
+    static constexpr bool plain_integer =
+        std::same_as<T, short> || std::same_as<T, unsigned short> || std::same_as<T, int> ||
+        std::same_as<T, unsigned> || std::same_as<T, long> || std::same_as<T, unsigned long> ||
+        std::same_as<T, long long> || std::same_as<T, unsigned long long>;
+
+    int_type overflow(int_type c) override
+    {
+        if (!traits_type::eq_int_type(c, traits_type::eof()))
+            m_text.put(traits_type::to_char_type(c));
+        return traits_type::not_eof(c);
+    }
+
+    // Always reports success: a cut line is marked, it is not a stream error.
+    std::streamsize xsputn(const char* text, std::streamsize size) override
+    {
+        m_text.append({text, static_cast<std::size_t>(size)});
+        return size;
+    }
+
+    std::array<char, Capacity> m_storage;
+    text_buffer m_text{m_storage};
+    std::optional<std::ostream> m_stream;
+};
+
+// An enum without a std::formatter, as the formatting side sees it: its
+// operator<< writes the text, which takes the format options of a string, such
+// as {:>8}.
+template <StreamedEnum E>
+struct printed_enum {
+    E value;
+    static constexpr std::size_t max_size = 128;
+};
+
+template <StreamedEnum E>
+    requires(!HasCodec<E> && !Formattable<E>)
+struct argument<E> {
+    static constexpr std::size_t min_size = sizeof(E);
+
+    static encoded write(const E& value, std::span<std::byte> room) noexcept
+    {
+        std::memcpy(room.data(), &value, sizeof(E));
+        return {sizeof(E)};
+    }
+
+    static printed_enum<E> read(std::span<const std::byte>& bytes) noexcept
+    {
+        printed_enum<E> result{};
+        std::memcpy(&result.value, bytes.data(), sizeof(E));
+        bytes = bytes.subspan(sizeof(E));
+        return result;
+    }
+};
+
+} // namespace detail
+} // namespace cpplog
+
+template <typename E>
+struct std::formatter<cpplog::detail::printed_enum<E>> : std::formatter<std::string_view> {
+    auto format(const cpplog::detail::printed_enum<E>& printed, std::format_context& context) const
+    {
+        cpplog::detail::message_stream<cpplog::detail::printed_enum<E>::max_size> text;
+        text.write(printed.value);
+        return std::formatter<std::string_view>::format(text.finish(), context);
+    }
+};
+
+namespace cpplog {
+namespace detail {
 
 using format_function = void (*)(std::string_view format, std::span<const std::byte> payload, text_buffer& out);
 

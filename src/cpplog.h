@@ -20,7 +20,6 @@
 #include <ostream>
 #include <source_location>
 #include <span>
-#include <streambuf>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -37,72 +36,6 @@
 #endif
 
 namespace cpplog {
-
-namespace detail {
-
-// The text of a `log << a << b` statement, built without heap allocation.
-// Strings, characters and integers are appended directly. The first value of
-// any other type (or a manipulator, such as std::hex) creates a std::ostream
-// over the same buffer, which then handles the rest.
-template <std::size_t Capacity>
-class message_stream : private std::streambuf {
-public:
-    message_stream() = default;
-    message_stream(const message_stream&) = delete;
-    message_stream& operator=(const message_stream&) = delete;
-
-    template <typename T>
-    void write(const T& value)
-    {
-        if (!m_stream) {
-            if constexpr (StringLike<T>) {
-                m_text.append(view_of(value));
-                return;
-            } else if constexpr (std::same_as<T, char>) {
-                m_text.put(value);
-                return;
-            } else if constexpr (plain_integer<T>) {
-                std::array<char, 24> digits;
-                const auto end = std::to_chars(digits.data(), digits.data() + digits.size(), value).ptr;
-                m_text.append({digits.data(), static_cast<std::size_t>(end - digits.data())});
-                return;
-            } else {
-                m_stream.emplace(static_cast<std::streambuf*>(this));
-            }
-        }
-        *m_stream << value;
-    }
-
-    [[nodiscard]] std::string_view finish() noexcept { return m_text.finish(); }
-
-private:
-    // The integers a stream prints as numbers.
-    template <typename T>
-    static constexpr bool plain_integer =
-        std::same_as<T, short> || std::same_as<T, unsigned short> || std::same_as<T, int> ||
-        std::same_as<T, unsigned> || std::same_as<T, long> || std::same_as<T, unsigned long> ||
-        std::same_as<T, long long> || std::same_as<T, unsigned long long>;
-
-    int_type overflow(int_type c) override
-    {
-        if (!traits_type::eq_int_type(c, traits_type::eof()))
-            m_text.put(traits_type::to_char_type(c));
-        return traits_type::not_eof(c);
-    }
-
-    // Always reports success: a cut line is marked, it is not a stream error.
-    std::streamsize xsputn(const char* text, std::streamsize size) override
-    {
-        m_text.append({text, static_cast<std::size_t>(size)});
-        return size;
-    }
-
-    std::array<char, Capacity> m_storage;
-    text_buffer m_text{m_storage};
-    std::optional<std::ostream> m_stream;
-};
-
-} // namespace detail
 
 // Collects one statement (`log.line(l) << a << b;`) on the stack and hands it
 // to the logger when the statement ends. Each statement owns its buffer, so a
