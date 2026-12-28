@@ -148,7 +148,7 @@ struct OtherThreadAfterTheChange {
     template <typename Change, typename... Args>
     static std::string log(std::format_string<detail::decoded_t<Args>&...> format, Change change, const Args&... args)
     {
-        const handed_over record = handed_over::from<Args...>(format, args...);
+        const handed_over record = handed_over::from(format, args...);
         change();
         std::string message;
         std::jthread{[&] { message = record.message(); }}.join();
@@ -163,7 +163,7 @@ struct OtherThreadDuringTheChange {
     template <typename Change, typename... Args>
     static std::string log(std::format_string<detail::decoded_t<Args>&...> format, Change change, const Args&... args)
     {
-        const handed_over record = handed_over::from<Args...>(format, args...);
+        const handed_over record = handed_over::from(format, args...);
         std::string message;
         std::latch together{2};
         std::jthread consumer{[&] {
@@ -305,7 +305,7 @@ TYPED_TEST(ArgumentLifetimeTest, VoidPointerIsAnAddress)
 TEST(FormatStringTest, OnlyItsPointerTravels)
 {
     static constexpr char format[] = "no arguments";
-    const handed_over record = handed_over::from<>(format);
+    const handed_over record = handed_over::from(format);
 
     EXPECT_EQ(static_cast<const void*>(record.header.format), static_cast<const void*>(format));
     EXPECT_EQ(record.header.payload_size, 0u);
@@ -314,7 +314,7 @@ TEST(FormatStringTest, OnlyItsPointerTravels)
 TEST(FormatStringTest, StaticStringArgumentsAreCopiedAllTheSame)
 {
     static const std::string text = "static";
-    const handed_over record = handed_over::from<std::string>("{}", text);
+    const handed_over record = handed_over::from("{}", text);
 
     EXPECT_EQ(record.header.payload_size, sizeof(std::uint32_t) + text.size());
 }
