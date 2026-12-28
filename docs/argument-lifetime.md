@@ -15,8 +15,8 @@ your variables afterwards, the line does not change.
 
 The only thing not copied is the format string, here `"user = {}"`. The logger keeps just a pointer to
 it, because it is static const: it is fixed when the program is compiled and stays in memory,
-unchanged, while the program runs. The compiler checks this and refuses a format string built at run
-time.
+unchanged, while the program runs. The compiler checks this and
+[refuses a format string built at run time](#can-the-format-string-be-built-at-run-time).
 
 ## Words used here
 
@@ -58,6 +58,15 @@ a local one that is about to disappear reach it as the same type. Copying is the
 
 If the text is always the same, make it part of the format string and nothing is copied:
 `LOG_WARN("state = idle")`.
+
+### Can the format string be built at run time?
+
+No, `LOG_WARN(text)` with a `std::string text` does not compile, in either mode. The logger could copy
+it like any other string, but the compiler could no longer check that its `{}` match the values, and
+a mistake would show up only when the line is written. Text that came from a user could also contain
+`{}` by accident.
+
+Log it as a value instead, and it is copied: `LOG_WARN("{}", text)`.
 
 ### How is a `std::string` copied?
 
