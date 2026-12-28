@@ -22,19 +22,34 @@ The type decides, not the value.
 | Format string | pointer and length, in the header | 0 in the payload |
 | `int`, `double`, `bool`, `char` | the value | `sizeof(T)` |
 | `T&`, `const T&` | the value it refers to at the time of the call | as for `T` |
-| Trivially copyable struct with a `std::formatter` | the whole object | `sizeof(T)` |
+| Enum with an `operator<<` or a `std::formatter` | the value | `sizeof(T)` |
 | `std::string`, `std::string_view` | the characters | 4 + length |
 | `const char*` | the characters up to the null terminator, or `(null)` | 4 + length |
 | `char[N]`, including literals such as `"text"` | the characters up to the null terminator, at most N | 4 + length |
 | `const void*` | the address, not what it points to | `sizeof(void*)` |
-| Type with a `cpplog::codec` | what its `encode()` writes | 4 + size |
-| Containers, smart pointers, `std::atomic`, `int*`, enums without a formatter | does not compile | |
+| Struct or class with a `cpplog::codec` | what its `encode()` writes | 4 + size |
+| Any other struct or class, containers, smart pointers, `std::atomic`, `int*`, enums with no way to print them | does not compile | |
+
+**Why structs are rejected**, even printable ones. Copying a struct's bytes does not copy what its
+members point to, and the type does not say whether it has such members. Log the members instead,
+`LOG_WARN("({}, {})", p.x, p.y)`, or write a codec, which makes the copy explicit.
+
+**Enums must say how they print**, with an `operator<<(std::ostream&, E)` or a `std::formatter`. Either
+one serves both `LOG_WARN("{}", e)` and `LOG_WARN() << e`; if there are both, each uses its own. An enum
+with neither does not compile, even an unscoped one that converts to `int`, so a log never shows a
+bare number by accident. The value is copied during the call and printed when the line is formatted,
+so the text must depend only on the value. Text from `operator<<` takes string options such as
+`{:>8}` and is cut at 128 characters. To log the number on purpose, use a `static_cast`.
 
 **Why a `static const` string is still copied.** A function cannot tell a literal from a local
 buffer: both arrive as `const char (&)[N]` or `const char*`. Keeping only the pointer could leave
 another thread reading freed memory. The format string is the exception, because it must be a
 compile-time constant. To log static text without a copy, put it in the format string:
 `LOG_WARN("state = idle")`.
+
+Taking only `std::string_view` would not change this. A view does not say who owns its characters, and
+a `std::string` converts to one silently. The logger already takes strings as views internally, so no
+`std::string` is built.
 
 **`LOG_WARN() << x`** formats each value at once, on the calling thread. Only finished text travels
 further, in both modes, and the caller pays for the formatting.
@@ -66,11 +81,8 @@ types and print the same text.
 Until #9 and #3 land, `async = true` does not compile. The tests cover steps 2, 4 and 5 by handing a
 record to another thread directly, and change or free the originals before and during the formatting.
 
-Three things to know in this mode:
+Two things to know in this mode:
 
-- **A struct that holds a pointer or a view is not safe.** Its bytes are copied, but not what it
-  points to, so the consumer reads the target late: a changed value, or freed memory. Give the type a
-  codec. In synchronous mode the target is read before the call returns.
 - **Long strings are cut sooner**, at `record_size` (256 bytes, header included) instead of
   `max_line_length` (1024). Cut lines end in `...`.
 - **Flush before `dlclose`.** The format string and the decoding function live in the library that
@@ -81,7 +93,9 @@ other read. Lock the value, or log `atomic.load()`.
 
 In both modes, too, the views a backend receives are valid only during `write()`.
 
-## Types that own memory: `cpplog::codec`
+## Structs and types that own memory: `cpplog::codec`
+
+The codec decides what is captured. If it copies a pointer, the target is again read late.
 
 ```cpp
 struct name { std::string text; };
@@ -115,12 +129,13 @@ issues are done.
 | Format string is a constant | `std::format_string`, checked by the compiler | the macro accepts only a literal (`"" fmt ""`) | as `cpp-17` |
 | Format string matches the arguments | checked at compile time | open: no `std::format` | open |
 | Which types are accepted | concepts | `static_assert` with `std::void_t` detection | `static_assert` with a hand-written trait |
+| How an enum prints | `operator<<` or `std::formatter` | `operator<<` | `operator<<` |
 | Formatting | `std::format` | own, over `std::to_chars` | own; `snprintf` for floating point |
 
 ## See also
 
 - [README: what can be logged](../README.md#what-can-be-logged)
-- [decisions.md](decisions.md), entries 34 to 39: why the record works this way
+- [decisions.md](decisions.md), entries 34 to 42: why the record works this way
 - [src/cpplog_record.h](../src/cpplog_record.h): the implementation
 - [#2](https://github.com/ionutneicu/cpplogger/issues/2), [#9](https://github.com/ionutneicu/cpplogger/issues/9),
   [#3](https://github.com/ionutneicu/cpplogger/issues/3): producer, ring buffers and consumer

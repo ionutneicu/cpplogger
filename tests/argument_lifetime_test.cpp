@@ -12,6 +12,7 @@
 #include <functional>
 #include <latch>
 #include <memory>
+#include <ostream>
 #include <source_location>
 #include <span>
 #include <string>
@@ -28,20 +29,32 @@
 namespace cpplog::test {
 namespace {
 
-struct coordinates { // trivially copyable
+struct coordinates { // plain values, printable, but no codec
     int x;
     int y;
-};
-struct observer { // trivially copyable, but the value is elsewhere
-    const int* target;
 };
 struct document { // owns memory
     std::string title;
 };
-struct thread_probe {}; // formats as "same" or "other" thread
-enum class color { red };
+enum class color { red };            // no operator<<
+enum plain_enum { plain_value };     // no operator<<, but converts to int
+enum small_plain_enum : char { small_value };
+
+enum class direction { left, right }; // a std::formatter
+
+enum class state { idle, busy };
+std::ostream& operator<<(std::ostream& os, state s) { return os << (s == state::idle ? "idle" : "busy"); }
+
+enum old_state { old_idle = 7, old_busy };
+std::ostream& operator<<(std::ostream& os, old_state s) { return os << (s == old_idle ? "old idle" : "old busy"); }
 
 std::atomic<std::thread::id> g_caller;
+
+enum class thread_probe { here }; // prints the thread it is formatted on
+std::ostream& operator<<(std::ostream& os, thread_probe)
+{
+    return os << (std::this_thread::get_id() == g_caller.load() ? "same" : "other");
+}
 
 } // namespace
 } // namespace cpplog::test
@@ -54,18 +67,11 @@ struct std::formatter<cpplog::test::coordinates> : std::formatter<int> {
     }
 };
 template <>
-struct std::formatter<cpplog::test::observer> : std::formatter<int> {
-    auto format(const cpplog::test::observer& o, std::format_context& context) const
+struct std::formatter<cpplog::test::direction> : std::formatter<std::string_view> {
+    auto format(cpplog::test::direction d, std::format_context& context) const
     {
-        return std::format_to(context.out(), "{}", *o.target);
-    }
-};
-template <>
-struct std::formatter<cpplog::test::thread_probe> : std::formatter<int> {
-    auto format(cpplog::test::thread_probe, std::format_context& context) const
-    {
-        const bool same = std::this_thread::get_id() == cpplog::test::g_caller.load();
-        return std::format_to(context.out(), "{}", same ? "same" : "other");
+        const std::string_view text = d == cpplog::test::direction::left ? "left" : "right";
+        return std::formatter<std::string_view>::format(text, context);
     }
 };
 template <>
@@ -182,7 +188,7 @@ constexpr auto no_change = [] {};
 TYPED_TEST(ArgumentLifetimeTest, FormatsOnTheExpectedThread)
 {
     g_caller = std::this_thread::get_id();
-    EXPECT_EQ(TypeParam::log("{}", no_change, thread_probe{}), TypeParam::same_thread ? "same" : "other");
+    EXPECT_EQ(TypeParam::log("{}", no_change, thread_probe::here), TypeParam::same_thread ? "same" : "other");
 }
 
 TYPED_TEST(ArgumentLifetimeTest, ReferenceIsCapturedByValue)
@@ -209,10 +215,24 @@ TYPED_TEST(ArgumentLifetimeTest, ScalarsAreCapturedByValue)
     EXPECT_EQ(TypeParam::log("{} {} {}", change, real, flag, letter), "1.5 true a");
 }
 
-TYPED_TEST(ArgumentLifetimeTest, TriviallyCopyableStructIsCopiedWhole)
+TYPED_TEST(ArgumentLifetimeTest, EnumIsCapturedByValue)
+{
+    state current = state::idle;
+    old_state old = old_idle;
+    direction where = direction::left;
+    const auto change = [&] {
+        where = direction::right;
+        current = state::busy;
+        old = old_busy;
+    };
+    EXPECT_EQ(TypeParam::log("{}, {}, {}", change, current, old, where), "idle, old idle, left");
+    EXPECT_EQ(TypeParam::log("[{:>6}] [{:-<6}]", no_change, state::idle, state::busy), "[  idle] [busy--]");
+}
+
+TYPED_TEST(ArgumentLifetimeTest, StructMembersAreLoggedOneByOne)
 {
     coordinates point{1, 2};
-    EXPECT_EQ(TypeParam::log("{}", [&] { point = {8, 9}; }, point), "(1, 2)");
+    EXPECT_EQ(TypeParam::log("({}, {})", [&] { point = {8, 9}; }, point.x, point.y), "(1, 2)");
 }
 
 TYPED_TEST(ArgumentLifetimeTest, AtomicIsReadWhenTheCallIsMade)
@@ -282,19 +302,6 @@ TYPED_TEST(ArgumentLifetimeTest, VoidPointerIsAnAddress)
     EXPECT_EQ(TypeParam::log("{}", [&] { target = 2; }, address), expected);
 }
 
-// The documented limit of copying bytes: what a member points to is not copied.
-TEST(PointerMemberTest, TargetIsReadBeforeASynchronousCallReturns)
-{
-    int target = 1;
-    EXPECT_EQ(Synchronous::log("{}", [&] { target = 2; }, observer{&target}), "1");
-}
-
-TEST(PointerMemberTest, TargetIsReadLateOnAnotherThread)
-{
-    int target = 1;
-    EXPECT_EQ(OtherThreadAfterTheChange::log("{}", [&] { target = 2; }, observer{&target}), "2");
-}
-
 TEST(FormatStringTest, OnlyItsPointerTravels)
 {
     static constexpr char format[] = "no arguments";
@@ -312,32 +319,50 @@ TEST(FormatStringTest, StaticStringArgumentsAreCopiedAllTheSame)
     EXPECT_EQ(record.header.payload_size, sizeof(std::uint32_t) + text.size());
 }
 
+TEST(StreamStatementTest, EnumNeedsOnlyOneWayToPrint)
+{
+    FakeSink sink;
+    logger log{sink};
+
+    LOG_WARN(log) << state::busy << ' ' << direction::right << ' ' << old_busy << ' ' << direction::left;
+
+    EXPECT_EQ(sink.lines.at(0).message, "busy right old busy left");
+}
+
 TEST(StreamStatementTest, EachValueIsFormattedAtOnce)
 {
     FakeSink sink;
     logger log{sink};
     int value = 1;
     std::string text = "before";
+    old_state current = old_idle;
     {
         auto line = log.line(level::warn);
-        line << value << ' ' << text << ' ' << 1.5;
+        line << value << ' ' << text << ' ' << 1.5 << ' ' << current;
         value = 2;
+        current = old_busy;
         text = "AFTER!";
     }
 
-    EXPECT_EQ(sink.lines.at(0).message, "1 before 1.5");
+    EXPECT_EQ(sink.lines.at(0).message, "1 before 1.5 old idle");
 }
 
 // Types that cannot be captured safely do not compile.
 template <typename T>
-concept Loggable = detail::HasCodec<T> || detail::StringLike<T> || detail::CopiedAsBytes<T>;
-static_assert(Loggable<int> && Loggable<coordinates> && Loggable<document> && Loggable<const void*>);
+concept Loggable = detail::StreamedEnum<T> || detail::HasCodec<T> || detail::StringLike<T> || detail::CopiedAsBytes<T>;
+static_assert(Loggable<int> && Loggable<state> && Loggable<document> && Loggable<const void*>);
+static_assert(!Loggable<coordinates>, "structs need a codec, even printable ones without pointers");
 static_assert(!Loggable<std::vector<int>>);
 static_assert(!Loggable<std::unique_ptr<int>>);
 static_assert(!Loggable<std::shared_ptr<int>>);
 static_assert(!Loggable<std::atomic<int>>, "log atomic.load()");
 static_assert(!Loggable<int*>);
-static_assert(!Loggable<color>);
+static_assert(!Loggable<color> && !detail::PrintableEnum<color>, "an enum needs an operator<< or a formatter");
+static_assert(Loggable<direction> && detail::PrintableEnum<direction>);
+static_assert(!Loggable<plain_enum> && !detail::PrintableEnum<plain_enum>, "even if it would print as a number");
+static_assert(!Loggable<small_plain_enum> && !detail::PrintableEnum<small_plain_enum>);
+static_assert(Loggable<old_state>);
+static_assert(!Loggable<std::byte>, "its operator<< shifts bits");
 static_assert(!Loggable<std::reference_wrapper<int>>, "it would be read later");
 
 } // namespace

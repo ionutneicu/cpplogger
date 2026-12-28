@@ -131,3 +131,15 @@ Ionut accepted all of these.
     only strings, characters and integers, which bypass the stream, are free of it. Format strings
     are the allocation-free path on every platform. In MSVC Debug builds every `std::string`
     allocates for checked iterators, so CI runs the allocation tests there in Release.
+
+## 2026-12-28: what may be a format argument (#18)
+
+40. **Structs are not logged directly (Ionut).** Format arguments are numbers, `bool`, `char`,
+    `void*`, strings and enums; any other type needs a `cpplog::codec`. This replaces "trivially copyable"
+    in entry 23, which let a struct with a pointer through without copying the target.
+41. **String arguments are always copied**, `std::string_view` and literals included, because no string
+    type tells whether its characters are static. A marker for constants (`"idle"_lit`), stored as a
+    pointer, is left until #6 shows that it would pay.
+42. **An enum must say how it prints (Ionut)**, with an `operator<<` or a `std::formatter`, checked at
+    compile time for format strings and for `<<`. One is enough for both. An unscoped enum would
+    otherwise print as a number without any warning.

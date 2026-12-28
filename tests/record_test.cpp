@@ -23,14 +23,14 @@
 namespace cpplog::test {
 namespace {
 
-struct point { // trivially copyable, with a formatter below
+struct point { // with a formatter and a codec below
     int x;
     int y;
 };
 struct unprintable {
     int x;
 };
-struct throws_when_formatted {
+struct throws_when_formatted { // with a codec below
     bool fail = true;
 };
 struct name { // owns memory, with a codec below
@@ -62,6 +62,27 @@ struct std::formatter<cpplog::test::throws_when_formatted> : std::formatter<int>
     }
 };
 template <>
+struct cpplog::codec<cpplog::test::point> {
+    static constexpr std::size_t min_size = sizeof(cpplog::test::point);
+    static encoded encode(const cpplog::test::point& value, std::span<std::byte> room) noexcept
+    {
+        std::memcpy(room.data(), &value, sizeof(value));
+        return {sizeof(value)};
+    }
+    static cpplog::test::point decode(std::span<const std::byte> bytes)
+    {
+        cpplog::test::point value{};
+        std::memcpy(&value, bytes.data(), sizeof(value));
+        return value;
+    }
+};
+template <>
+struct cpplog::codec<cpplog::test::throws_when_formatted> {
+    static constexpr std::size_t min_size = 0;
+    static encoded encode(const cpplog::test::throws_when_formatted&, std::span<std::byte>) noexcept { return {0}; }
+    static cpplog::test::throws_when_formatted decode(std::span<const std::byte>) { return {}; }
+};
+template <>
 struct cpplog::codec<cpplog::test::name> {
     static constexpr std::size_t min_size = 1;
     static encoded encode(const cpplog::test::name& value, std::span<std::byte> room) noexcept
@@ -82,10 +103,10 @@ namespace {
 using namespace std::chrono_literals;
 using ::testing::EndsWith;
 
-static_assert(detail::CopiedAsBytes<int> && detail::CopiedAsBytes<double> && detail::CopiedAsBytes<point>);
+static_assert(detail::CopiedAsBytes<int> && detail::CopiedAsBytes<double>);
 static_assert(detail::StringLike<std::string> && detail::StringLike<char[4]> && detail::StringLike<const char*>);
 static_assert(!detail::CopiedAsBytes<std::string_view>, "copying the view would leave it dangling");
-static_assert(detail::HasCodec<name>);
+static_assert(detail::HasCodec<name> && detail::HasCodec<point>);
 template <typename T>
 concept Loggable = detail::HasCodec<T> || detail::StringLike<T> || detail::CopiedAsBytes<T>;
 static_assert(!Loggable<unprintable>);

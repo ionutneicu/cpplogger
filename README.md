@@ -52,18 +52,21 @@ them (`std::span<const std::string_view>`), or a `cpplog::log_record` (`severity
 `LOG_WARN("{}", x)` copies `x` into a fixed-size record on the stack, so it accepts:
 
 - strings (`std::string`, `std::string_view`, `const char*`, `char[N]`): their characters are copied;
-- trivially copyable types with a `std::formatter`, which includes all numbers;
-- any other type with a `cpplog::codec` specialization, which says how to copy it into the record.
+- numbers, `bool`, `char` and `void*`: their value is copied;
+- enums with an `operator<<(std::ostream&, E)` or a `std::formatter`: their value is copied;
+- any other type, structs included, with a `cpplog::codec` specialization, which says how to copy it into the record.
   See `cpplog_record.h`.
 
 Anything else does not compile. `LOG_WARN() << x` accepts every type with an `operator<<`, and formats it
-at once. A message longer than `max_line_length` is cut and ends in `...`.
+at once. The rule for enums holds there too, even for one that would print as a number. A message longer than
+`max_line_length` is cut and ends in `...`.
 
 Arguments are copied during the call, so changing them afterwards does not change the line. See
 [docs/argument-lifetime.md](docs/argument-lifetime.md) for each kind of argument, sync and async.
 
 A LOG call itself never allocates. Your backend, `operator<<`, `std::formatter` or codec still can, and with
-Microsoft's standard library so does `<<` with anything but strings, characters and integers.
+Microsoft's standard library so does `<<` with anything but strings, characters and integers, and
+printing an enum through its `operator<<`.
 
 ## Your own backend
 
