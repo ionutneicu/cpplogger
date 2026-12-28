@@ -7,7 +7,7 @@ GitHub issues; this folder keeps what does not fit there.
 | :--- | :--- |
 | [handover.md](handover.md) | Current state, what is next, what is waiting on whom |
 | [decisions.md](decisions.md) | Past decisions with dates and reasons, including ones that were rejected |
-| [argument-lifetime.md](argument-lifetime.md) | What a LOG call copies and when, for sync and async logging and each C++ version |
+| [argument-lifetime.md](argument-lifetime.md) | How sync and async logging treat the values you log: what is copied, when and why |
 | [cpp-skills.md](cpp-skills.md) | The shared C++ skills, how to use them, and how they were applied here |
 | [development.md](development.md) | Toolchain, build and test commands, sanitizers, conventions for commits and benchmarks |
 

@@ -143,3 +143,5 @@ Ionut accepted all of these.
 42. **An enum must say how it prints (Ionut)**, with an `operator<<` or a `std::formatter`, checked at
     compile time for format strings and for `<<`. One is enough for both. An unscoped enum would
     otherwise print as a number without any warning.
+43. **Format strings stay compile-time only (Ionut).** Run-time text is logged as a value,
+    `LOG_WARN("{}", text)`. Whether run-time formats make sense will be evaluated later.

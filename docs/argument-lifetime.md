@@ -1,34 +1,73 @@
 # What happens to the values you log
 
+There are two ways to log, and they treat your values differently:
+
+- **Synchronous (sync)**, the default: `LOG_WARN` returns after the line is written. Your code waits,
+  so your variables cannot change in the meantime.
+- **Asynchronous (async)**: `LOG_WARN` only notes down what to write and returns. Another thread
+  writes the line later. Your code does not wait, so by then your variables may have changed, or may
+  not exist any more.
+
 ```cpp
 std::string user = "ana";
 LOG_WARN("user = {}", user);
-user = "bob";                  // must the log say "ana" or "bob"?
+user = "bob";                  // async: the line may not be written yet
 ```
 
-It must say `ana`, the value at the time of the call. That sounds obvious, but a fast logger does not
-write the line at once. It notes down what to write, lets your code continue, and leaves the slow
-work to another thread. By then `user` may have changed, or may not exist any more.
+The log must say `ana` in both cases. For sync that comes for free. For async, the values have to be
+**copied during the call**. Most of this document is about that copy.
 
-So cpplogger follows one rule: **every value is copied during the LOG call.** Whatever you do with
-your variables afterwards, the line does not change.
+## Synchronous logging
 
-The only thing not copied is the format string, here `"user = {}"`. The logger keeps just a pointer to
-it, because it is static const: it is fixed when the program is compiled and stays in memory,
-unchanged, while the program runs. The compiler checks this and
-[refuses a format string built at run time](#can-the-format-string-be-built-at-run-time).
+```text
+your thread
+-----------
+LOG_WARN("user = {}", user)
+  1. check the level         filtered out: stop, the arguments are not even evaluated
+  2. copy the values         into a record on the stack
+  3. put the line together   "user = ana"
+  4. write it                your backend's write(), one thread at a time
+LOG_WARN returns
+user = "bob"                 the line is already written
+```
 
-## Words used here
+**Sync does not need step 2.** cpplogger does it anyway, so that both modes run the same code, accept
+the same types and print the same text. You can turn `async` on later without changing a LOG call.
+The cost is one extra copy per value, on the stack. If the benchmarks in [#6] show that it matters,
+sync logging can skip it.
 
-- **Record**: a small block of bytes that holds one LOG call: the time, the level, the place in the
-  source, the pointer to the format string, and the copied values.
-- **Backend** (or sink): the code that receives the finished line and writes it, for example to a file
-  or the console.
-- **Synchronous (sync)**: the line is written before `LOG_WARN` returns.
-- **Asynchronous (async)**: `LOG_WARN` returns as soon as the record is ready, and another thread, the
-  *consumer*, writes the line later. A backend asks for this with `async = true`.
+## Asynchronous logging
 
-The rule is the same for both modes and all C++ versions, but not everything is built yet:
+A backend asks for it with `async = true`.
+
+```text
+your thread                                  consumer thread
+-----------                                  ---------------
+LOG_WARN("user = {}", user)
+  1. check the level
+  2. copy the values into a record
+  3. mark the record as ready  ----------->  4. put the line together   "user = ana"
+LOG_WARN returns                             5. write it                your backend's write()
+user = "bob"                                 the record still says "ana"
+```
+
+After step 3 you can change or destroy your variables. The record is in a ring buffer, a block of
+memory reserved in advance for your thread ([#9]). The consumer thread ([#3]) reads it from there.
+
+## What applies to which mode
+
+| | Sync | Async |
+| :--- | :--- | :--- |
+| Values are copied into a record | done, but not needed | **needed** |
+| Structs and pointers need a [codec](#codecs) | same rule, but not needed | **needed**, what they point to may be gone |
+| An enum must say how it prints | yes, so that the log is readable | yes, for the same reason |
+| The format string is fixed at compile time | yes, so that the compiler can check it | yes, and so that a pointer to it stays valid |
+| Longest line, by default | 1024 characters (`max_line_length`) | about 200 characters (`record_size`, 256 bytes) |
+| Before unloading a library with `dlclose` | nothing to do | flush: waiting records point to its format strings |
+
+A longer line is cut and ends in `...`. Your backend can raise both limits.
+
+Not everything is built yet:
 
 | Branch | Sync | Async |
 | :--- | :--- | :--- |
@@ -36,7 +75,28 @@ The rule is the same for both modes and all C++ versions, but not everything is 
 | **`cpp-17`** | planned, [#14] | planned, [#14] |
 | **`cpp-11`** | planned, [#8] | planned, [#8] |
 
+Until [#9] and [#3] are done, `async = true` does not compile. The
+[tests](../tests/argument_lifetime_test.cpp) already check the copying: they give a record to another
+thread, and change or destroy the original values before and while it is read.
+
+## Words used here
+
+- **Record**: a small block of bytes that holds one LOG call: the time, the level, the place in the
+  source, a pointer to the format string, and the copied values.
+- **Backend** (or sink): the code that receives the finished line and writes it, for example to a file
+  or the console.
+- **Consumer**: the thread that writes the lines in async mode.
+
+## The format string is not copied
+
+In `LOG_WARN("user = {}", user)`, the logger keeps just a pointer to `"user = {}"`, because it is
+static const: it is fixed when the program is compiled and stays in memory, unchanged, while the
+program runs. The compiler checks this and
+[refuses a format string built at run time](#can-the-format-string-be-built-at-run-time).
+
 ## What is stored for each kind of argument
+
+Both modes store the same things. The reasons below are about async, unless they say otherwise.
 
 | You log | The record keeps | Bytes |
 | :--- | :--- | :--- |
@@ -78,9 +138,9 @@ length: it still looks at your characters, so it would show a later change, or r
 
 ### Why can't I log a struct?
 
-A struct may contain pointers. Copying it copies the pointers, not what they point to, and that may be
-gone when the line is written. The logger cannot tell which structs are safe, so it accepts none. You
-can:
+Because of async. A struct may contain pointers. Copying it copies the pointers, not what they point
+to, and that may be gone when the line is written. The logger cannot tell which structs are safe, so
+it accepts none. You can:
 
 - log the members: `LOG_WARN("({}, {})", p.x, p.y)`;
 - write a [codec](#codecs), which tells the logger what to copy;
@@ -88,9 +148,10 @@ can:
 
 ### Why does my enum not compile?
 
-The logger wants to know how to print it. Otherwise your log would say `state = 2`, and somebody would
-have to look up what 2 means. Give the enum an `operator<<` or a `std::formatter`. One of them is
-enough for both `LOG_WARN("{}", e)` and `LOG_WARN() << e`; if you have both, each uses its own.
+This one is for both modes. The logger wants to know how to print it. Otherwise your log would say
+`state = 2`, and somebody would have to look up what 2 means. Give the enum an `operator<<` or a
+`std::formatter`. One of them is enough for both `LOG_WARN("{}", e)` and `LOG_WARN() << e`; if you
+have both, each uses its own.
 
 ```cpp
 enum class state { idle, busy };
@@ -101,56 +162,19 @@ std::ostream& operator<<(std::ostream& os, state s)
 }
 ```
 
-This function may run later, on another thread, so it should use nothing but the value it is given.
-Its text is cut at 128 characters. If you do want the number, ask for it with a `static_cast<int>(e)`.
+In async mode this function runs later, on another thread, so it should use nothing but the value it
+is given. Its text is cut at 128 characters. If you do want the number, ask for it with a
+`static_cast<int>(e)`.
 
 ### What about `LOG_WARN() << x`?
 
 This form turns each value into text immediately, in both modes. Only the text is kept, so there is
 nothing left to go wrong. The price is that your thread does the formatting.
 
-## Synchronous logging
-
-This is the default. Everything happens before `LOG_WARN` returns:
-
-1. The level is checked. If the line is filtered out, its arguments are not even evaluated.
-2. The values are copied into a record on the stack.
-3. The line is put together from the record, also on the stack.
-4. The backend writes it. Only one thread at a time gets to do this.
-
-**Do we need the copy here?** Not for safety. Your code waits until the line is written, so the
-variables cannot disappear in the meantime. We copy anyway so that both modes run the same code,
-accept the same types and print the same text. You can turn `async` on later without changing a
-single LOG call. The cost is one extra copy per value. If the benchmarks in [#6] show that it matters,
-sync logging can skip it.
-
-## Asynchronous logging
-
-Your thread does only the first three steps, then continues:
-
-1. The level is checked, as above.
-2. The values are copied into a record in a ring buffer, a block of memory reserved in advance for
-   this thread ([#9]).
-3. The record is marked as ready. **From here on you can change or destroy your variables.**
-
-The consumer thread ([#3]) does the rest: it puts the line together and passes it to the backend.
-
-Until [#9] and [#3] are done, `async = true` does not compile. The
-[tests](../tests/argument_lifetime_test.cpp) already check the copying: they give a record to another
-thread, and change or destroy the original values before and while it is read.
-
-Two things differ from sync logging:
-
-- **Long lines are cut sooner.** A record has 256 bytes by default (`record_size`), which leaves about
-  200 characters of text. Sync logging allows 1024 (`max_line_length`). A cut line ends in `...`. If
-  your lines are longer, raise `record_size` in your backend.
-- **Flush before you unload a library** with `dlclose`. Its format strings are unloaded with it, and
-  waiting records still point to them.
-
 ## Good to know in both modes
 
-- The copy protects you *after* the call, not *during* it. If another thread changes the value while
-  `LOG_WARN` is copying it, that is a data race. Lock it, or for a `std::atomic` log `value.load()`.
+- Nothing protects a value *during* the call. If another thread changes the value while
+  `LOG_WARN` is reading it, that is a data race. Lock it, or for a `std::atomic` log `value.load()`.
 - If you write a backend: the text you receive is valid only until `write()` returns. Copy it if you
   need it longer.
 
@@ -201,7 +225,7 @@ The rules are the same everywhere, but older versions of C++ have fewer tools to
 
 - [README: what can be logged](../README.md#what-can-be-logged): the short version
 - [src/cpplog_record.h](../src/cpplog_record.h): the code that copies the values ([#2])
-- [decisions.md](decisions.md), entries 34 to 42: why it works this way
+- [decisions.md](decisions.md), entries 34 to 43: why it works this way
 - [#18]: what is still to be tested
 
 [#2]: https://github.com/ionutneicu/cpplogger/issues/2
