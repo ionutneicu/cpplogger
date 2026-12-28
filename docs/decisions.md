@@ -110,3 +110,24 @@ Ionut accepted all of these.
     can be turned off (`log_config = false`), and the quick callback backend never writes it because
     its options cannot be changed.
 33. **`CPPLOG_*` macros next to `LOG_*`**: `<syslog.h>` defines `LOG_DEBUG`.
+
+## 2026-12-25: implementing #2
+
+34. **Synchronous loggers use the same record as asynchronous ones will**: arguments are encoded on
+    the caller's stack, then decoded and formatted. The same types are accepted in both modes, and
+    #9 only has to move the bytes. Without `async` the record may hold `max_line_length` bytes, so
+    strings are not cut at `record_size`.
+35. **The format string is a `std::format_string`, not a macro-concatenated literal.** Its
+    constructor is `consteval`, so it only accepts constants, whose storage is static. It is checked
+    against the types `codec::decode()` returns, because those are what gets formatted.
+36. **`<<` formats at once into a stack buffer.** Strings, characters and integers are appended
+    directly; the first value of another type creates a `std::ostream` over the same buffer, so
+    manipulators keep working.
+37. **Timestamps are UTC in ISO 8601 with microseconds**, written by hand: `std::format` allocates for
+    a `time_point`, and local time needs the time zone database.
+38. **A formatter that throws does not lose the line**: it becomes `[cpplog: formatting failed]` and
+    the format string. A LOG call with a format string never throws.
+39. **With Microsoft's standard library `<<` may allocate**: its `std::ostream` allocates a locale, so
+    only strings, characters and integers, which bypass the stream, are free of it. Format strings
+    are the allocation-free path on every platform. In MSVC Debug builds every `std::string`
+    allocates for checked iterators, so CI runs the allocation tests there in Release.
