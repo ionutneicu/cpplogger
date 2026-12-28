@@ -1,21 +1,18 @@
 # How log arguments travel from the LOG call to the sink
 
 In `LOG_WARN("x = {}", x)`, only the format string travels as a pointer. Every argument is copied
-during the call, with its reference removed, so nothing that happens to `x` afterwards can change the
-line. The rule is the same for synchronous and asynchronous logging, and for every C++ version.
-
-Tested by [tests/argument_lifetime_test.cpp](../tests/argument_lifetime_test.cpp), tracked in
-[#18](https://github.com/ionutneicu/cpplogger/issues/18).
+during the call, with its reference removed, so later changes to `x` do not affect the line. The rule
+is the same for sync and async logging, and for every C++ version.
 
 | | Synchronous | Asynchronous (`async = true`) |
 | :--- | :--- | :--- |
-| **`cpp-20`** | available | the record is ready and tested; the logger needs #9 and #3 |
-| **`cpp-17`** | planned, #14 | planned, #14 |
-| **`cpp-11`** | planned, #8 | planned, #8 |
+| **`cpp-20`** | available | the record is ready and tested; the logger needs [#9] and [#3] |
+| **`cpp-17`** | planned, [#14] | planned, [#14] |
+| **`cpp-11`** | planned, [#8] | planned, [#8] |
+
+Tests: [argument_lifetime_test.cpp](../tests/argument_lifetime_test.cpp), tracked in [#18].
 
 ## What is stored for each kind of argument
-
-The type decides, not the value.
 
 | Argument | Stored in the record | Bytes |
 | :--- | :--- | :--- |
@@ -30,82 +27,70 @@ The type decides, not the value.
 | Struct or class with a `cpplog::codec` | what its `encode()` writes | 4 + size |
 | Any other struct or class, containers, smart pointers, `std::atomic`, `int*`, enums with no way to print them | does not compile | |
 
-**Why structs are rejected**, even printable ones. Copying a struct's bytes does not copy what its
-members point to, and the type does not say whether it has such members. Log the members instead,
-`LOG_WARN("({}, {})", p.x, p.y)`, or write a codec, which makes the copy explicit.
+**Format string.** It is a compile-time constant (`std::format_string` enforces this), so nothing can
+change or free it after the call and a pointer is enough.
 
-**Enums must say how they print**, with an `operator<<(std::ostream&, E)` or a `std::formatter`. Either
-one serves both `LOG_WARN("{}", e)` and `LOG_WARN() << e`; if there are both, each uses its own. An enum
-with neither does not compile, even an unscoped one that converts to `int`, so a log never shows a
-bare number by accident. The value is copied during the call and printed when the line is formatted,
-so the text must depend only on the value. Text from `operator<<` takes string options such as
-`{:>8}` and is cut at 128 characters. To log the number on purpose, use a `static_cast`.
+**Constant arguments** are still copied. The logger receives a literal or a `static const` string as
+the same type as a local one, so it cannot tell that it never changes. To log static text without a
+copy, put it in the format string: `LOG_WARN("state = idle")`.
 
-**Why only the format string is not copied.** It is constant and lives as long as the program:
-`std::format_string` accepts only a compile-time constant, so the compiler proves it. Nothing can
-change or free it after the call, and a pointer is enough.
+**`std::string`.** The caller can change or destroy it right after the call, so the logger copies its
+characters into the record, without building a `std::string`. The formatter gets a
+`std::string_view` of that copy, which nobody modifies. A view of the caller's string would not be
+enough: it points at the caller's characters, so it would show a later change, or dangle.
 
-For an argument there is no such proof, even if it is a literal or a `static const` string: it arrives
-as `const char*`, `const char (&)[N]` or `const std::string&`, exactly like a local one that is about
-to change. `const` there means only that the logger will not modify it. So every argument is copied.
-To log static text without a copy, put it in the format string: `LOG_WARN("state = idle")`.
+**Structs** are rejected, even printable ones, because copying their bytes does not copy what their
+members point to. Log the members, `LOG_WARN("({}, {})", p.x, p.y)`, or write a [codec](#codecs).
 
-**How a `std::string` is frozen.** The caller owns it and can change or destroy it right after the
-call, wherever the standard library keeps its characters. So the logger:
+**Enums** need an `operator<<(std::ostream&, E)` or a `std::formatter`, so a log never shows a bare
+number by accident. Either one works for `LOG_WARN("{}", e)` and `LOG_WARN() << e`; if there are both,
+each uses its own. The text must depend only on the value. Text from `operator<<` is cut at 128
+characters. To log the number, use a `static_cast`.
 
-1. reads it through a `std::string_view`, which builds no `std::string` and allocates nothing;
-2. copies the characters into the record;
-3. gives the formatter a `std::string_view` of **that copy**, which nobody modifies.
-
-The copy in step 2 is what freezes it. A `std::string_view` of the caller's string is read-only, but
-it still points at the caller's characters, so it would show a later change, or dangle. A
-`static const std::string` would keep its first value for every later call, and could allocate.
-
-**`LOG_WARN() << x`** formats each value at once, on the calling thread. Only finished text travels
-further, in both modes, and the caller pays for the formatting.
+**`LOG_WARN() << x`** formats each value at once, on the calling thread, in both modes.
 
 ## Synchronous logging
 
-`async = false`, the default. The whole trip happens before the LOG call returns:
+`async = false`, the default. Everything happens before the LOG call returns:
 
 1. The level is checked. The arguments of a filtered-out line are not evaluated.
 2. The arguments are copied into a record on the caller's stack, up to `max_line_length` bytes.
-3. The record is decoded and formatted into a stack buffer.
+3. The record is formatted into a stack buffer.
 4. The backend's `write()` is called under the logger's mutex, with views into that buffer.
 
-The copy in step 2 is not needed for safety here. It is made so that both modes accept the same
-types and print the same text.
+**The copy is not needed for safety here:** the caller waits, so its variables cannot go away before
+the line is formatted. It is made so that sync and async share one code path, accept the same types
+and print the same text. Turning `async` on later then breaks no LOG call. The cost is one extra copy
+per argument, on the stack. If the benchmarks in [#6] show that it matters, this mode can format the
+arguments directly, with the same type rules.
 
 ## Asynchronous logging
 
-`async = true`. The call returns after step 3, and the line is formatted later:
+`async = true`. The call returns after step 3:
 
 1. The level is checked, as above.
-2. The arguments are copied into a record in the calling thread's ring buffer, up to `record_size`
-   bytes (#9).
+2. The arguments are copied into the calling thread's ring buffer, up to `record_size` bytes ([#9]).
 3. One atomic store publishes the record. **From here on the originals may change or be destroyed.**
-4. The consumer thread (#3) decodes the record. The header points to a function generated for exactly
-   these argument types. Strings are read in place, without another copy.
-5. It formats the line and calls `write()`.
+4. The consumer thread ([#3]) formats the record, reading strings in place, and calls `write()`.
 
-Until #9 and #3 land, `async = true` does not compile. The tests cover steps 2, 4 and 5 by handing a
-record to another thread directly, and change or free the originals before and during the formatting.
-
-Two things to know in this mode:
+Until [#9] and [#3] land, `async = true` does not compile. The tests hand a record to another thread
+directly, and change or free the originals before and during the formatting.
 
 - **Long strings are cut sooner**, at `record_size` (256 bytes, header included) instead of
   `max_line_length` (1024). Cut lines end in `...`.
-- **Flush before `dlclose`.** The format string and the decoding function live in the library that
-  made the call.
+- **Flush before `dlclose`.** The format string and the formatting code live in the library that made
+  the call.
 
-In both modes, another thread changing an argument *during* the call is a data race, as with any
-other read. Lock the value, or log `atomic.load()`.
+## In both modes
 
-In both modes, too, the views a backend receives are valid only during `write()`.
+- Another thread changing an argument *during* the call is a data race, as with any other read. Lock
+  the value, or log `atomic.load()`.
+- The views a backend receives are valid only during `write()`.
 
-## Structs and types that own memory: `cpplog::codec`
+## Codecs
 
-The codec decides what is captured. If it copies a pointer, the target is again read late.
+A `cpplog::codec` says what to copy for a struct, or for any type that owns memory. If it copies only
+a pointer, the target is read later, when it may have changed or been freed.
 
 ```cpp
 struct name { std::string text; };
@@ -131,10 +116,9 @@ template <> struct cpplog::codec<name> {
 
 ## Differences between C++ versions
 
-The rules above do not change. How they are enforced does. `cpp-17` and `cpp-11` are plans until their
-issues are done.
+The rules are the same; how they are enforced is not. `cpp-17` and `cpp-11` are plans so far.
 
-| | `cpp-20` | `cpp-17` (#14) | `cpp-11` (#8) |
+| | `cpp-20` | `cpp-17` ([#14]) | `cpp-11` ([#8]) |
 | :--- | :--- | :--- | :--- |
 | Format string is a constant | `std::format_string`, checked by the compiler | the macro accepts only a literal (`"" fmt ""`) | as `cpp-17` |
 | Format string matches the arguments | checked at compile time | open: no `std::format` | open |
@@ -147,7 +131,12 @@ issues are done.
 - [README: what can be logged](../README.md#what-can-be-logged)
 - [decisions.md](decisions.md), entries 34 to 42: why the record works this way
 - [src/cpplog_record.h](../src/cpplog_record.h): the implementation
-- [#2](https://github.com/ionutneicu/cpplogger/issues/2), [#9](https://github.com/ionutneicu/cpplogger/issues/9),
-  [#3](https://github.com/ionutneicu/cpplogger/issues/3): producer, ring buffers and consumer
-- [#14](https://github.com/ionutneicu/cpplogger/issues/14), [#8](https://github.com/ionutneicu/cpplogger/issues/8):
-  the `cpp-17` and `cpp-11` versions
+- [#2]: the LOG call and the record
+
+[#2]: https://github.com/ionutneicu/cpplogger/issues/2
+[#3]: https://github.com/ionutneicu/cpplogger/issues/3
+[#6]: https://github.com/ionutneicu/cpplogger/issues/6
+[#8]: https://github.com/ionutneicu/cpplogger/issues/8
+[#9]: https://github.com/ionutneicu/cpplogger/issues/9
+[#14]: https://github.com/ionutneicu/cpplogger/issues/14
+[#18]: https://github.com/ionutneicu/cpplogger/issues/18
