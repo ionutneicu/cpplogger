@@ -59,6 +59,9 @@ them (`std::span<const std::string_view>`), or a `cpplog::log_record` (`severity
 Anything else does not compile. `LOG_WARN() << x` accepts every type with an `operator<<`, and formats it
 at once. A message longer than `max_line_length` is cut and ends in `...`.
 
+Arguments are copied during the call, so changing them afterwards does not change the line. See
+[docs/argument-lifetime.md](docs/argument-lifetime.md) for each kind of argument, sync and async.
+
 A LOG call itself never allocates. Your backend, `operator<<`, `std::formatter` or codec still can, and with
 Microsoft's standard library so does `<<` with anything but strings, characters and integers.
 

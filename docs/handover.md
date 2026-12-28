@@ -28,6 +28,8 @@
 | 11 | Old bugs on `cpp-11` |
 | 12 | Logging from inside a backend deadlocks |
 | 13 | Install rules and `find_package` |
+| 14 | `cpp-17` version |
+| 18 | Argument copying: tests and [argument-lifetime.md](argument-lifetime.md) |
 
 Several issues have a review comment with the refined model and its problems; read the comments,
 not only the description.

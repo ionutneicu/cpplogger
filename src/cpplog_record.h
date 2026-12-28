@@ -3,6 +3,7 @@
 // How the arguments of LOG_WARN("x = {}", x) travel from the caller to the
 // code that formats them: encoded into a fixed-size record, without heap
 // allocation, and decoded from it. Specialize cpplog::codec for your types.
+// What is copied and when: docs/argument-lifetime.md.
 
 #include "cpplog_backend.h"
 
